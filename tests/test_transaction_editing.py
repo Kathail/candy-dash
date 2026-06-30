@@ -35,3 +35,14 @@ def test_void_invoice_removes_from_balance(app, db, env):
     client.post(f"/customers/{cid}/invoices/{inv.id}/void")
     assert _bal(db, cid) == Decimal("0.00")
     assert Invoice.query.get(inv.id).status == "void"
+
+
+def test_mark_invoice_paid_reduces_balance(app, db, env):
+    from app.models import Invoice
+    client, cid = env
+    client.post(f"/customers/{cid}/invoices/add",
+                data={"amount": "80", "invoice_date": "2026-02-01"})
+    inv = Invoice.query.filter_by(customer_id=cid).first()
+    client.post(f"/customers/{cid}/invoices/{inv.id}/mark-paid",
+                data={"payment_type": "cash"})
+    assert _bal(db, cid) == Decimal("0.00")

@@ -844,15 +844,10 @@ def mark_invoice_paid(id, invoice_id):
             # already in the balance. Subtract only what hasn't been paid yet.
             already_paid = existing_payment.amount or Decimal("0")
             remaining = max(invoice.amount - already_paid, Decimal("0"))
-            customer.balance = max(previous_balance - remaining, Decimal("0"))
             payment_amount = remaining
         else:
             # Manually created invoice: full amount is in the balance
-            customer.balance = max(previous_balance - invoice.amount, Decimal("0"))
             payment_amount = invoice.amount
-
-        invoice.status = "paid"
-        invoice.payment_type = pay_type
 
         # Record as a payment (only for the remaining amount)
         if payment_amount > 0:
@@ -870,7 +865,7 @@ def mark_invoice_paid(id, invoice_id):
             db.session.add(new_payment)
             db.session.flush()
             assert new_payment.id is not None, "Payment flush failed to generate ID"
-            invoice.paid_by_payment_id = new_payment.id
+            recompute_customer(customer.id)
         else:
             receipt_number = invoice.invoice_number or str(invoice.id)
 
