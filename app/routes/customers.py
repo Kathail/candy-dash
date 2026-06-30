@@ -714,7 +714,8 @@ def add_invoice(id):
         # Lock the customer row FIRST for safe balance update
         customer = db.session.query(Customer).filter_by(id=id).with_for_update().one()
         db.session.add(invoice)
-        customer.balance = customer.balance + amount
+        db.session.flush()  # invoice id for recompute
+        recompute_customer(customer.id)
 
         db.session.add(ActivityLog(
             customer_id=customer.id,
@@ -746,10 +747,9 @@ def delete_invoice(id, invoice_id):
     try:
         customer = db.session.query(Customer).filter_by(id=id).with_for_update().one()
 
-        # Only reverse balance if invoice is unpaid (paid/void invoices were already
-        # settled or written off — their balance impact was handled separately).
-        if invoice.status == "unpaid":
-            customer.balance = max(customer.balance - invoice.amount, Decimal("0"))
+        db.session.delete(invoice)
+        db.session.flush()
+        recompute_customer(customer.id)
 
         db.session.add(ActivityLog(
             customer_id=customer.id,
@@ -758,7 +758,6 @@ def delete_invoice(id, invoice_id):
             description=f"Invoice #{invoice.invoice_number or invoice.id} (${invoice.amount:,.2f}, {invoice.status}) deleted. Balance: ${customer.balance:,.2f}.",
         ))
 
-        db.session.delete(invoice)
         audit("invoice_deleted", f"Deleted invoice ${invoice.amount:,.2f} ({invoice.status}) for '{customer.name}'")
         db.session.commit()
     except Exception:
@@ -787,15 +786,9 @@ def void_invoice(id, invoice_id):
             return redirect(url_for("customers.profile", id=id))
         old_status = invoice.status
 
-        # Only reverse balance for unpaid invoices (paid ones already settled)
-        if old_status == "unpaid":
-            customer.balance = max(customer.balance - invoice.amount, Decimal("0"))
-
-        # Unlink FIFO payment reference so payment deletion won't resurrect this invoice
-        if invoice.paid_by_payment_id:
-            invoice.paid_by_payment_id = None
-
         invoice.status = "void"
+        db.session.flush()
+        recompute_customer(customer.id)
 
         db.session.add(ActivityLog(
             customer_id=customer.id,
