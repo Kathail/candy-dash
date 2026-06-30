@@ -1,7 +1,7 @@
 # Historic Transaction Editing + Balance Recompute Engine
 
 **Date:** 2026-06-30
-**Status:** Approved design, pending spec review
+**Status:** Approved — all decisions resolved (best-practice AR defaults)
 **Author:** Claude (Opus 4.8) with K. Cahill
 
 ## 1. Problem
@@ -92,11 +92,12 @@ Both wrap mutations in `try/commit/except rollback`, lock the customer row first
 
 ## 6. Direct adjustments & opening balances (no new type)
 
-Direct balance adjustments and customer opening balances are represented as **manual invoices** (the existing `add_invoice` feature), optionally backdated:
-- Opening balance / increase what's owed → a manual invoice, backdated as needed.
-- Decrease / credit → editing or voiding the relevant invoice, or recording a payment.
+**Best practice:** a running-balance AR system never lets a balance be typed directly — derived-only balances are the single source of truth and keep every change auditable. So all balance changes flow through real transactions:
 
-Because adjustments are ordinary invoices/payments, the recompute engine handles them with no special cases. The "Edit customer" form's direct `balance` field and CSV-import `balance` column are **removed as balance-setting paths** (balance becomes derived); onboarding instead uses a backdated opening invoice. This is the one user-facing behavior change and is called out for review.
+- **Opening balance (onboarding).** The new-customer form keeps an easy "opening balance" field, but under the hood it creates a **backdated opening invoice** (`description = "Opening balance"`) dated to a pre-system date. CSV import's `balance` column does the same. The raw `balance` field on the Edit-customer form and the direct CSV balance-set are **removed as balance-setting paths**.
+- **Later corrections.** An owner-only **"Adjust balance"** action records an explicit adjustment transaction — a backdated/ today-dated invoice to *increase* what's owed, or a credit `Payment` to *decrease* it — with a required reason captured in `notes` + `ActivityLog`. Never a raw overwrite.
+
+Because every adjustment is an ordinary invoice/payment, the recompute engine handles them with no special cases. Removing raw balance-set is the one user-facing behavior change (decided: replace with the explicit adjustment workflow above).
 
 ## 7. One-time reconciliation (no schema change)
 
@@ -121,7 +122,7 @@ No new migration file; the Alembic chain is untouched, so the Railway `flask db 
 ## 9. Edge cases
 
 - **Same-timestamp sale + collection** (one `record_payment`): the auto-invoice (debit) sorts before the payment (credit), reproducing `+sold then −paid` netting without spurious flooring.
-- **`mark_invoice_paid` targeting a non-oldest invoice:** under FIFO recompute, the collection marks the *oldest* unpaid invoice(s) instead. Net balance is identical; paid-status may shift to an older invoice. This matches the app's documented oldest-first aging model and is accepted. Flag for user.
+- **`mark_invoice_paid` targeting a non-oldest invoice:** under FIFO recompute, the collection marks the *oldest* unpaid invoice(s) instead. Net balance is identical; paid-status may shift to an older invoice. **Decided:** this is correct for a balance-forward AR system — payments apply oldest-first, matching the app's documented aging model. The "mark paid" button stays, but is modeled as "record a collection of the invoice's outstanding amount," with FIFO deciding which invoice(s) show paid.
 - **Negative reconciliation gap:** handled by a backdated credit `Payment` (§7).
 - **Editing a payment's date** reshuffles FIFO order — handled automatically by replay; `receipt_number` stays fixed.
 - **Deleting a sale** removes its auto-invoice (as today) then recomputes.
@@ -144,7 +145,9 @@ No new migration file; the Alembic chain is untouched, so the Railway `flask db 
 - Performance: O(transactions per customer) per write; negligible at current scale. Note if any customer exceeds a few thousand rows.
 - Live app: never push without owner approval; verify `/health` and a manual edit→balance spot-check after deploy.
 
-## 12. Open questions for review
+## 12. Resolved decisions
 
-1. **Removing direct balance-set** from the Edit-customer form and CSV import (§6) is the only user-facing behavior change. OK to replace with backdated opening invoices, or do you want to keep a direct-set escape hatch?
-2. **FIFO marking of `mark_invoice_paid`** (§9): accept that marking a specific invoice paid may instead mark an older one (same net balance), or do you need targeted per-invoice marking preserved?
+Both prior open questions are resolved to standard AR best practice:
+
+1. **Balances are derived-only; no raw balance-set.** Opening balances and corrections flow through real transactions (backdated opening invoice; owner-only "Adjust balance" action). The Edit-customer raw `balance` field and direct CSV balance-set are removed. (§6)
+2. **Payments apply oldest-first (FIFO / balance-forward).** "Mark paid" records a collection; FIFO decides which invoice shows paid. (§9)
