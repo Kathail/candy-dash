@@ -17,6 +17,7 @@ from sqlalchemy.orm import joinedload
 from app import db
 from app.models import Customer, Invoice, RouteStop, Payment, ActivityLog, VALID_PAYMENT_TYPES
 from app.helpers import generate_receipt_pdf, generate_receipt_number, audit, staff_required
+from app.recompute import recompute_customer
 import logging
 
 bp = Blueprint("route", __name__, url_prefix="/route")
@@ -170,11 +171,9 @@ def complete_stop(id):
             previous_balance = customer.balance
             receipt_number = generate_receipt_number()
 
-            new_balance = previous_balance + amount_sold - amount_paid
-            if new_balance < 0:
-                flash(f"Note: overpayment of ${-new_balance:,.2f} — balance was already zero.", "warning")
-                new_balance = Decimal("0")
-            customer.balance = new_balance
+            projected_balance = previous_balance + amount_sold - amount_paid
+            if projected_balance < 0:
+                flash(f"Note: overpayment of ${-projected_balance:,.2f} — balance was already zero.", "warning")
 
             payment = Payment(
                 customer_id=customer.id,
@@ -189,41 +188,21 @@ def complete_stop(id):
             )
             db.session.add(payment)
 
-            # Auto-create invoice when a sale is recorded (consistent with record_payment)
             if amount_sold > 0:
-                invoice = Invoice(
+                db.session.add(Invoice(
                     customer_id=customer.id,
                     invoice_number=receipt_number,
                     amount=amount_sold,
                     invoice_date=date.today(),
                     description=request.form.get("payment_notes", "").strip() or None,
                     payment_type=payment_type,
-                    status="paid" if amount_paid >= amount_sold else "unpaid",
+                    status="unpaid",
                     created_by=current_user.id,
-                )
-                db.session.add(invoice)
+                ))
 
-            db.session.flush()  # get payment.id for FIFO tracking
+            db.session.flush()
             assert payment.id is not None, "Payment flush failed to generate ID"
-
-            # Mark old unpaid invoices paid FIFO if excess payment.
-            # yield_per streams rows so we stop consuming once excess is exhausted.
-            if amount_paid > 0:
-                excess = amount_paid - amount_sold
-                if excess > 0:
-                    unpaid_invoices = Invoice.query.filter_by(
-                        customer_id=customer.id, status="unpaid"
-                    ).order_by(Invoice.invoice_date.asc()).yield_per(100)
-                    for inv in unpaid_invoices:
-                        if inv.invoice_number == receipt_number:
-                            continue
-                        if excess >= inv.amount:
-                            inv.status = "paid"
-                            inv.payment_type = payment_type
-                            inv.paid_by_payment_id = payment.id
-                            excess -= inv.amount
-                        else:
-                            break
+            recompute_customer(customer.id)
 
             parts = []
             if amount_sold > 0:
