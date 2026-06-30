@@ -522,41 +522,38 @@ def delete_payment(id, payment_id):
     try:
         # Lock the customer row to prevent concurrent balance updates
         customer = db.session.query(Customer).filter_by(id=id).with_for_update().one()
-        # Reverse ONLY this payment's effect on the balance (inverse of the delta
-        # applied at record time: +amount_sold then -amount). Restoring the absolute
-        # previous_balance snapshot would erase any activity that happened afterward.
-        reversed_balance = customer.balance - (payment.amount_sold or Decimal("0")) + payment.amount
-        customer.balance = max(reversed_balance, Decimal("0"))
 
-        # Also delete auto-created invoice that shares this receipt number
+        # Capture payment fields before deletion (needed for ActivityLog/audit after flush)
+        receipt_number = payment.receipt_number
+        amount = payment.amount
+        amount_sold = payment.amount_sold or Decimal("0")
+        customer_name = customer.name
+
+        # Delete the auto-created sale invoice that shares this receipt number
         auto_invoice = Invoice.query.filter_by(
-            customer_id=customer.id, invoice_number=payment.receipt_number
+            customer_id=customer.id, invoice_number=receipt_number
         ).first()
         if auto_invoice:
             db.session.delete(auto_invoice)
 
-        # Revert invoices that were FIFO-marked paid by this specific payment
-        fifo_marked = Invoice.query.filter_by(
-            customer_id=customer.id, paid_by_payment_id=payment.id
-        ).all()
-        for inv in fifo_marked:
-            inv.status = "unpaid"
-            inv.payment_type = None
-            inv.paid_by_payment_id = None
+        db.session.delete(payment)
+        db.session.flush()
+
+        # Re-derive balance + invoice statuses from the remaining history
+        new_balance = recompute_customer(customer.id)
 
         db.session.add(ActivityLog(
             customer_id=customer.id,
             user_id=current_user.id,
             action="payment_deleted",
             description=(
-                f"Payment #{payment.receipt_number} of ${payment.amount:,.2f} deleted"
-                f" (sold: ${(payment.amount_sold or Decimal('0')):,.2f}). "
-                f"Balance restored to ${customer.balance:,.2f}."
+                f"Payment #{receipt_number} of ${amount:,.2f} deleted"
+                f" (sold: ${amount_sold:,.2f}). "
+                f"Balance restored to ${new_balance:,.2f}."
             ),
         ))
 
-        db.session.delete(payment)
-        audit("payment_deleted", f"Deleted payment #{payment.receipt_number} (${payment.amount:,.2f}) for '{customer.name}'. Balance restored to ${customer.balance:,.2f}.")
+        audit("payment_deleted", f"Deleted payment #{receipt_number} (${amount:,.2f}) for '{customer_name}'. Balance restored to ${new_balance:,.2f}.")
         db.session.commit()
     except Exception:
         logging.exception("Operation failed")
@@ -564,7 +561,7 @@ def delete_payment(id, payment_id):
         flash("An error occurred while deleting the payment.", "error")
         return redirect(url_for("customers.profile", id=id))
 
-    flash(f"Payment #{payment.receipt_number} deleted and balance restored.", "success")
+    flash(f"Payment #{receipt_number} deleted and balance restored.", "success")
     return redirect(url_for("customers.profile", id=id))
 
 
