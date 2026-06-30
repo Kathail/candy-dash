@@ -865,15 +865,16 @@ def mark_invoice_paid(id, invoice_id):
             db.session.add(new_payment)
             db.session.flush()
             assert new_payment.id is not None, "Payment flush failed to generate ID"
-            recompute_customer(customer.id)
         else:
             receipt_number = invoice.invoice_number or str(invoice.id)
+
+        new_balance = recompute_customer(customer.id)
 
         db.session.add(ActivityLog(
             customer_id=customer.id,
             user_id=current_user.id,
             action="invoice_paid",
-            description=f"Invoice #{invoice.invoice_number or invoice.id} paid. ${payment_amount:,.2f}. Balance: ${previous_balance:,.2f} → ${customer.balance:,.2f}.",
+            description=f"Invoice #{invoice.invoice_number or invoice.id} paid. ${payment_amount:,.2f}. Balance: ${previous_balance:,.2f} → ${new_balance:,.2f}.",
         ))
         audit("invoice_paid", f"Invoice #{invoice.invoice_number or invoice.id} (${payment_amount:,.2f}) for '{customer.name}'")
         db.session.commit()
