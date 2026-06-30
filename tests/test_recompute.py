@@ -95,3 +95,23 @@ def test_same_instant_sale_and_payment_net(app, db, cust):
     bal = recompute_customer(cust.id)
     assert bal == Decimal("0.00")
     assert Invoice.query.filter_by(invoice_number="S1").one().status == "paid"
+
+
+def test_record_payment_balance_matches_engine(app, db):
+    """After record_payment, customer.balance equals a fresh recompute."""
+    from app.models import User, Customer
+    from app.recompute import recompute_customer
+
+    u = User(username="boss", role="owner", is_active=True); u.set_password("pw")
+    c = Customer(name="Acme", status="active", balance=Decimal("0"))
+    db.session.add_all([u, c]); db.session.commit()
+
+    client = app.test_client()
+    client.post("/login", data={"username": "boss", "password": "pw"})
+    client.post(f"/customers/{c.id}/payment",
+                data={"amount_sold": "100", "amount_paid": "40", "payment_type": "cash"})
+
+    from app.models import Customer as C
+    stored = db.session.get(C, c.id).balance
+    recomputed = recompute_customer(c.id)
+    assert stored == recomputed == Decimal("60.00")
