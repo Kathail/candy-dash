@@ -543,8 +543,11 @@ def delete_payment(id, payment_id):
     try:
         # Lock the customer row to prevent concurrent balance updates
         customer = db.session.query(Customer).filter_by(id=id).with_for_update().one()
-        # Restore balance to the state before this payment
-        customer.balance = payment.previous_balance
+        # Reverse ONLY this payment's effect on the balance (inverse of the delta
+        # applied at record time: +amount_sold then -amount). Restoring the absolute
+        # previous_balance snapshot would erase any activity that happened afterward.
+        reversed_balance = customer.balance - (payment.amount_sold or Decimal("0")) + payment.amount
+        customer.balance = max(reversed_balance, Decimal("0"))
 
         # Also delete auto-created invoice that shares this receipt number
         auto_invoice = Invoice.query.filter_by(
