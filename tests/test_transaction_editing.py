@@ -149,3 +149,20 @@ def test_edit_customer_ignores_balance_field(app, db, env):
     client.post(f"/customers/{cid}/edit",
                 data={"name": "Renamed", "status": "active", "balance": "9999"})
     assert _bal(db, cid) == Decimal("100.00")  # unchanged by the raw field
+
+
+def test_csv_import_opening_balance_creates_invoice(app, db):
+    import io
+    from app.models import User, Customer, Invoice
+    u = User(username="boss", role="owner", is_active=True); u.set_password("pw")
+    db.session.add(u); db.session.commit()
+    client = app.test_client()
+    client.post("/login", data={"username": "boss", "password": "pw"})
+    csv_data = "name,balance\nImported Co,150\n"
+    client.post("/admin/import-csv", data={
+        "csv_file": (io.BytesIO(csv_data.encode()), "c.csv"),
+        "import_as": "customer", "mode": "create",
+    }, content_type="multipart/form-data")
+    c = Customer.query.filter_by(name="Imported Co").one()
+    assert c.balance == Decimal("150.00")
+    assert Invoice.query.filter_by(customer_id=c.id).count() == 1

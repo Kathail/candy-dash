@@ -14,6 +14,7 @@ from sqlalchemy import func
 from app import db, limiter
 from app.helpers import admin_required, audit, sanitize_csv_value, csv_response, format_date, _CSVEcho
 from app.models import User, Customer, Payment, Invoice, Note, RouteStop, ActivityLog, AdminAuditLog, VALID_ROLES
+from app.recompute import recompute_customer
 from flask import stream_with_context
 import logging
 
@@ -323,7 +324,6 @@ def import_csv():
                     if phone: c.phone = phone
                     if notes: c.notes = notes
                     if lead_source: c.lead_source = lead_source
-                    if raw_bal: c.balance = balance
                     updated += 1
                 else:
                     skipped += 1
@@ -333,11 +333,19 @@ def import_csv():
                 status = "lead" if import_as == "lead" else "active"
                 customer = Customer(
                     name=raw_name, address=address, city=city_val, phone=phone,
-                    notes=notes, balance=balance, status=status,
+                    notes=notes, balance=Decimal("0"), status=status,
                     lead_source=lead_source if import_as == "lead" else None,
                 )
                 db.session.add(customer)
                 db.session.flush()  # populate id so duplicate names within the CSV dedupe correctly
+                if balance > 0:
+                    db.session.add(Invoice(
+                        customer_id=customer.id, amount=balance,
+                        invoice_date=date.today(), status="unpaid",
+                        description="Opening balance (import)",
+                    ))
+                    db.session.flush()
+                    recompute_customer(customer.id)
                 existing_ids[norm] = customer.id
                 imported += 1
             except Exception:
