@@ -97,3 +97,15 @@ def test_edit_payment_requires_admin(app, db):
     resp = client.post(f"/customers/{c.id}/edit-payment/{p.id}",
                        data={"amount_sold": "999", "amount_paid": "0"})
     assert resp.status_code == 403
+
+
+def test_edit_invoice_amount_recomputes(app, db, env):
+    from app.models import Invoice
+    client, cid = env
+    client.post(f"/customers/{cid}/invoices/add",
+                data={"amount": "100", "invoice_date": "2026-02-01"})
+    inv = Invoice.query.filter_by(customer_id=cid).first()
+    client.post(f"/customers/{cid}/invoices/{inv.id}/edit",
+                data={"amount": "175", "invoice_date": "2026-02-01"})
+    assert _bal(db, cid) == Decimal("175.00")
+    assert Invoice.query.get(inv.id).amount == Decimal("175.00")

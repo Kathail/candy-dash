@@ -647,6 +647,61 @@ def edit_payment(id, payment_id):
     return redirect(url_for("customers.profile", id=id))
 
 
+@bp.route("/<int:id>/invoices/<int:invoice_id>/edit", methods=["POST"])
+@login_required
+@admin_required
+def edit_invoice(id, invoice_id):
+    """Owner/admin: edit a historic invoice's amount/date/description, then recompute."""
+    invoice = Invoice.query.get_or_404(invoice_id)
+    if invoice.customer_id != id:
+        abort(404)
+    if invoice.status == "void":
+        flash("Void invoices cannot be edited.", "warning")
+        return redirect(url_for("customers.profile", id=id))
+
+    try:
+        new_amount = Decimal(request.form.get("amount", "0") or "0")
+    except (InvalidOperation, ValueError):
+        flash("Invalid amount.", "error")
+        return redirect(url_for("customers.profile", id=id))
+    if new_amount <= 0:
+        flash("Amount must be greater than zero.", "error")
+        return redirect(url_for("customers.profile", id=id))
+
+    date_str = request.form.get("invoice_date", "").strip()
+    new_date = invoice.invoice_date
+    if date_str:
+        try:
+            new_date = date.fromisoformat(date_str)
+        except ValueError:
+            flash("Invalid date.", "error")
+            return redirect(url_for("customers.profile", id=id))
+
+    old_amount = invoice.amount
+    try:
+        customer = db.session.query(Customer).filter_by(id=id).with_for_update().one()
+        invoice.amount = new_amount
+        invoice.invoice_date = new_date
+        invoice.description = request.form.get("description", invoice.description or "").strip() or None
+        db.session.flush()
+        new_balance = recompute_customer(customer.id)
+        db.session.add(ActivityLog(
+            customer_id=customer.id, user_id=current_user.id, action="invoice_edited",
+            description=(f"Invoice #{invoice.invoice_number or invoice.id} edited "
+                         f"(${old_amount:,.2f} → ${new_amount:,.2f}). Balance: ${new_balance:,.2f}."),
+        ))
+        audit("invoice_edited", f"Edited invoice #{invoice.invoice_number or invoice.id} for '{customer.name}'")
+        db.session.commit()
+    except Exception:
+        logging.exception("Invoice edit failed")
+        db.session.rollback()
+        flash("An error occurred while editing the invoice.", "error")
+        return redirect(url_for("customers.profile", id=id))
+
+    flash("Invoice updated.", "success")
+    return redirect(url_for("customers.profile", id=id))
+
+
 # ---------------------------------------------------------------------------
 # Toggle status
 # ---------------------------------------------------------------------------
