@@ -166,3 +166,59 @@ def test_csv_import_opening_balance_creates_invoice(app, db):
     c = Customer.query.filter_by(name="Imported Co").one()
     assert c.balance == Decimal("150.00")
     assert Invoice.query.filter_by(customer_id=c.id).count() == 1
+
+
+def test_opening_balance_is_backdated(app, db):
+    """Opening-balance invoice must be backdated to PRE_SYSTEM_DATE (outside any report window)."""
+    from datetime import date
+    from app.models import User, Customer, Invoice
+    from app.recompute import PRE_SYSTEM_DATE
+    u = User(username="boss", role="owner", is_active=True); u.set_password("pw")
+    db.session.add(u); db.session.commit()
+    client = app.test_client()
+    client.post("/login", data={"username": "boss", "password": "pw"})
+    client.post("/customers/new",
+                data={"name": "BackdateTest", "status": "active", "balance": "200"})
+    c = Customer.query.filter_by(name="BackdateTest").one()
+    inv = Invoice.query.filter_by(customer_id=c.id).one()
+    assert inv.invoice_date == PRE_SYSTEM_DATE
+    assert (date.today() - inv.invoice_date).days > 366
+    assert c.balance == Decimal("200.00")
+
+
+def test_adjustment_is_backdated(app, db, env):
+    """Adjustment invoice (increase) and payment (decrease) must be backdated to PRE_SYSTEM_DATE."""
+    from app.models import Invoice, Payment
+    from app.recompute import PRE_SYSTEM_DATE
+    client, cid = env
+
+    # First create an invoice so decrease doesn't floor out
+    client.post(f"/customers/{cid}/invoices/add",
+                data={"amount": "100", "invoice_date": "2026-02-01"})
+
+    # Increase: creates an Invoice
+    client.post(f"/customers/{cid}/adjust-balance",
+                data={"direction": "increase", "amount": "50", "reason": "test"})
+    inv = Invoice.query.filter_by(customer_id=cid, description="Adjustment: test").one()
+    assert inv.invoice_date == PRE_SYSTEM_DATE
+
+    # Decrease: creates a Payment
+    client.post(f"/customers/{cid}/adjust-balance",
+                data={"direction": "decrease", "amount": "20", "reason": "credit"})
+    pay = Payment.query.filter_by(customer_id=cid).order_by(Payment.id.desc()).first()
+    assert pay.payment_date.date() == PRE_SYSTEM_DATE
+
+
+def test_adjust_balance_rejects_unknown_direction(app, db, env):
+    """An unknown direction value must be rejected without creating any transaction."""
+    from app.models import Invoice, Payment
+    client, cid = env
+    initial_count_inv = Invoice.query.filter_by(customer_id=cid).count()
+    initial_count_pay = Payment.query.filter_by(customer_id=cid).count()
+
+    resp = client.post(f"/customers/{cid}/adjust-balance",
+                       data={"direction": "sideways", "amount": "99", "reason": "bad"})
+    # Should redirect back to profile (302) without creating rows
+    assert resp.status_code in (302, 200)
+    assert Invoice.query.filter_by(customer_id=cid).count() == initial_count_inv
+    assert Payment.query.filter_by(customer_id=cid).count() == initial_count_pay

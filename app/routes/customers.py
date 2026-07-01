@@ -16,7 +16,7 @@ from sqlalchemy.orm import joinedload, selectinload
 from app import db, limiter
 from app.models import Customer, Payment, Invoice, InvoiceItem, Note, ActivityLog, RouteStop, VALID_CUSTOMER_STATUSES, VALID_PAYMENT_TYPES
 from app.helpers import admin_required, staff_required, generate_receipt_number, generate_receipt_pdf, audit, safe_redirect, format_date
-from app.recompute import recompute_customer
+from app.recompute import recompute_customer, PRE_SYSTEM_DATE
 import logging
 
 bp = Blueprint("customers", __name__, url_prefix="/customers")
@@ -309,7 +309,7 @@ def new():
         if balance > 0:
             db.session.add(Invoice(
                 customer_id=customer.id, amount=balance,
-                invoice_date=date.today(), status="unpaid",
+                invoice_date=PRE_SYSTEM_DATE, status="unpaid",
                 description="Opening balance", created_by=current_user.id,
             ))
             db.session.flush()
@@ -1083,6 +1083,9 @@ def delete_note(id, note_id):
 def adjust_balance(id):
     """Owner/admin: explicit balance adjustment via a real transaction (no raw set)."""
     direction = request.form.get("direction", "increase")
+    if direction not in ("increase", "decrease"):
+        flash("Invalid adjustment direction.", "error")
+        return redirect(url_for("customers.profile", id=id))
     reason = request.form.get("reason", "").strip() or "Manual adjustment"
     try:
         amount = Decimal(request.form.get("amount", "0") or "0")
@@ -1101,10 +1104,11 @@ def adjust_balance(id):
                 payment_type="other", receipt_number=generate_receipt_number(),
                 previous_balance=customer.balance, notes=f"Adjustment: {reason}",
                 recorded_by=current_user.id,
+                payment_date=datetime(PRE_SYSTEM_DATE.year, PRE_SYSTEM_DATE.month, PRE_SYSTEM_DATE.day, tzinfo=timezone.utc),
             ))
         else:
             db.session.add(Invoice(
-                customer_id=customer.id, amount=amount, invoice_date=date.today(),
+                customer_id=customer.id, amount=amount, invoice_date=PRE_SYSTEM_DATE,
                 status="unpaid", description=f"Adjustment: {reason}",
                 created_by=current_user.id,
             ))

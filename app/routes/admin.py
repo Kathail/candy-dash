@@ -14,7 +14,7 @@ from sqlalchemy import func
 from app import db, limiter
 from app.helpers import admin_required, audit, sanitize_csv_value, csv_response, format_date, _CSVEcho
 from app.models import User, Customer, Payment, Invoice, Note, RouteStop, ActivityLog, AdminAuditLog, VALID_ROLES
-from app.recompute import recompute_customer
+from app.recompute import recompute_customer, PRE_SYSTEM_DATE
 from flask import stream_with_context
 import logging
 
@@ -341,7 +341,7 @@ def import_csv():
                 if balance > 0:
                     db.session.add(Invoice(
                         customer_id=customer.id, amount=balance,
-                        invoice_date=date.today(), status="unpaid",
+                        invoice_date=PRE_SYSTEM_DATE, status="unpaid",
                         description="Opening balance (import)",
                     ))
                     db.session.flush()
