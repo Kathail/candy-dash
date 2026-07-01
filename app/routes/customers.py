@@ -565,6 +565,88 @@ def delete_payment(id, payment_id):
     return redirect(url_for("customers.profile", id=id))
 
 
+@bp.route("/<int:id>/edit-payment/<int:payment_id>", methods=["POST"])
+@login_required
+@admin_required
+def edit_payment(id, payment_id):
+    """Owner/admin: edit a historic payment, then recompute."""
+    payment = Payment.query.get_or_404(payment_id)
+    if payment.customer_id != id:
+        abort(404)
+
+    raw_sold = request.form.get("amount_sold", "").strip()
+    raw_paid = request.form.get("amount_paid", "").strip()
+    try:
+        new_sold = Decimal(raw_sold) if raw_sold else Decimal("0")
+        new_paid = Decimal(raw_paid) if raw_paid else Decimal("0")
+    except (InvalidOperation, ValueError):
+        flash("Invalid amount.", "error")
+        return redirect(url_for("customers.profile", id=id))
+    if new_sold < 0 or new_paid < 0:
+        flash("Amounts cannot be negative.", "error")
+        return redirect(url_for("customers.profile", id=id))
+
+    payment_type = request.form.get("payment_type", payment.payment_type or "cash").strip()
+    if payment_type not in VALID_PAYMENT_TYPES:
+        payment_type = "other"
+
+    date_str = request.form.get("payment_date", "").strip()
+    new_date = payment.payment_date
+    if date_str:
+        try:
+            new_date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        except ValueError:
+            flash("Invalid date.", "error")
+            return redirect(url_for("customers.profile", id=id))
+
+    old_desc = f"sold ${(payment.amount_sold or Decimal('0')):,.2f}/paid ${payment.amount:,.2f}"
+    try:
+        customer = db.session.query(Customer).filter_by(id=id).with_for_update().one()
+        payment.amount = new_paid
+        payment.amount_sold = new_sold
+        payment.payment_type = payment_type
+        payment.payment_date = new_date
+        payment.notes = request.form.get("notes", payment.notes or "").strip() or None
+
+        # Keep the linked auto-invoice (sale) in sync with the edited sold amount.
+        auto_invoice = Invoice.query.filter_by(
+            customer_id=customer.id, invoice_number=payment.receipt_number
+        ).first()
+        if new_sold > 0:
+            if auto_invoice:
+                auto_invoice.amount = new_sold
+                auto_invoice.invoice_date = new_date.date()
+            else:
+                db.session.add(Invoice(
+                    customer_id=customer.id, invoice_number=payment.receipt_number,
+                    amount=new_sold, invoice_date=new_date.date(),
+                    description=payment.notes, payment_type=payment_type,
+                    status="unpaid", created_by=current_user.id,
+                ))
+        elif auto_invoice:
+            db.session.delete(auto_invoice)
+
+        db.session.flush()
+        new_balance = recompute_customer(customer.id)
+
+        db.session.add(ActivityLog(
+            customer_id=customer.id, user_id=current_user.id, action="payment_edited",
+            description=(f"Payment #{payment.receipt_number} edited ({old_desc} → "
+                         f"sold ${new_sold:,.2f}/paid ${new_paid:,.2f}). "
+                         f"Balance: ${new_balance:,.2f}."),
+        ))
+        audit("payment_edited", f"Edited payment #{payment.receipt_number} for '{customer.name}'")
+        db.session.commit()
+    except Exception:
+        logging.exception("Payment edit failed")
+        db.session.rollback()
+        flash("An error occurred while editing the payment.", "error")
+        return redirect(url_for("customers.profile", id=id))
+
+    flash(f"Payment #{payment.receipt_number} updated.", "success")
+    return redirect(url_for("customers.profile", id=id))
+
+
 # ---------------------------------------------------------------------------
 # Toggle status
 # ---------------------------------------------------------------------------

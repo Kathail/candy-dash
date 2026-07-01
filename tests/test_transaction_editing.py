@@ -63,3 +63,37 @@ def test_route_complete_stop_payment_uses_recompute(app, db):
                 data={"amount_sold": "100", "amount": "30", "payment_type": "cash"})
     from app.models import Customer as C
     assert db.session.get(C, c.id).balance == Decimal("70.00")
+
+
+def test_edit_payment_amount_recomputes_and_syncs_invoice(app, db, env):
+    from app.models import Payment, Invoice
+    client, cid = env
+    client.post(f"/customers/{cid}/payment",
+                data={"amount_sold": "50", "amount_paid": "0", "payment_type": "cash"})
+    pay = Payment.query.filter_by(customer_id=cid).first()
+    assert _bal(db, cid) == Decimal("50.00")
+
+    client.post(f"/customers/{cid}/edit-payment/{pay.id}",
+                data={"amount_sold": "500", "amount_paid": "0", "payment_type": "cash",
+                      "payment_date": "2026-02-01"})
+    assert _bal(db, cid) == Decimal("500.00")
+    # The linked auto-invoice amount is synced.
+    inv = Invoice.query.filter_by(invoice_number=pay.receipt_number).one()
+    assert inv.amount == Decimal("500.00")
+
+
+def test_edit_payment_requires_admin(app, db):
+    # Use bookkeeper role: not blocked by demo middleware, but not admin/owner,
+    # so admin_required returns 403 directly.
+    from app.models import User, Customer, Payment
+    u = User(username="bkeeper", role="bookkeeper", is_active=True); u.set_password("pw")
+    c = Customer(name="Acme", status="active", balance=Decimal("0"))
+    db.session.add_all([u, c]); db.session.commit()
+    p = Payment(customer_id=c.id, amount=Decimal("0"), amount_sold=Decimal("50"),
+                receipt_number="X1", previous_balance=Decimal("0"))
+    db.session.add(p); db.session.commit()
+    client = app.test_client()
+    client.post("/login", data={"username": "bkeeper", "password": "pw"})
+    resp = client.post(f"/customers/{c.id}/edit-payment/{p.id}",
+                       data={"amount_sold": "999", "amount_paid": "0"})
+    assert resp.status_code == 403
