@@ -352,6 +352,8 @@
               <label class="text-2xs text-muted">Type
                 <input type="text" name="payment_type" value="{{ payment.payment_type or 'cash' }}"
                        class="theme-input w-full"></label>
+              <label class="text-2xs text-muted col-span-2">Notes
+                <input type="text" name="notes" value="{{ payment.notes or '' }}" class="theme-input w-full"></label>
               <div class="col-span-2 flex justify-end gap-2 mt-1">
                 <button type="button" @click="editing = false" class="px-3 py-1 text-xs text-muted">Cancel</button>
                 <button type="submit" :disabled="submitting"
