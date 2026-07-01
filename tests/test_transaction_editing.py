@@ -222,3 +222,25 @@ def test_adjust_balance_rejects_unknown_direction(app, db, env):
     assert resp.status_code in (302, 200)
     assert Invoice.query.filter_by(customer_id=cid).count() == initial_count_inv
     assert Payment.query.filter_by(customer_id=cid).count() == initial_count_pay
+
+
+def test_record_payment_dedupes_double_submit(app, db, env):
+    """Two identical rapid submissions record only ONE transaction (double-post guard)."""
+    from app.models import Payment, Invoice
+    client, cid = env
+    data = {"amount_sold": "100", "amount_paid": "0", "payment_type": "cash"}
+    client.post(f"/customers/{cid}/payment", data=data)
+    client.post(f"/customers/{cid}/payment", data=data)  # duplicate within the 10s window
+    assert Payment.query.filter_by(customer_id=cid).count() == 1
+    assert Invoice.query.filter_by(customer_id=cid).count() == 1
+    assert _bal(db, cid) == Decimal("100.00")
+
+
+def test_record_payment_allows_distinct_rapid_sales(app, db, env):
+    """A DIFFERENT amount right after is NOT deduped (a real second sale)."""
+    from app.models import Payment
+    client, cid = env
+    client.post(f"/customers/{cid}/payment", data={"amount_sold": "100", "amount_paid": "0", "payment_type": "cash"})
+    client.post(f"/customers/{cid}/payment", data={"amount_sold": "40", "amount_paid": "0", "payment_type": "cash"})
+    assert Payment.query.filter_by(customer_id=cid).count() == 2
+    assert _bal(db, cid) == Decimal("140.00")

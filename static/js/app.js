@@ -184,6 +184,7 @@
       },
 
       async submit() {
+        if (this.submitting) return;  // guard: prevents double-post (Enter+click, double-tap) firing submit() twice before the first await
         if (!this.selectedCustomer || (!this.amountSold && !this.amountPaid)) return;
         this.submitting = true;
         try {

@@ -2,7 +2,7 @@
 
 import io
 from collections import OrderedDict
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
 from flask import (
@@ -433,6 +433,27 @@ def record_payment(id):
     try:
         customer = db.session.query(Customer).filter_by(id=id).with_for_update().one()
         previous_balance = customer.balance
+
+        # Idempotency guard: an identical transaction recorded seconds ago by the same
+        # user is a double-submission (the client-side guard is the first line of defense;
+        # this catches retries and any path that slips past it). Return the original,
+        # create nothing. The customer row lock serializes concurrent duplicates.
+        dup = (
+            Payment.query
+            .filter_by(customer_id=customer.id, recorded_by=current_user.id,
+                       amount=amount_paid, amount_sold=amount_sold, payment_type=payment_type)
+            .filter(Payment.created_at >= datetime.now(timezone.utc) - timedelta(seconds=10))
+            .order_by(Payment.created_at.desc())
+            .first()
+        )
+        if dup is not None:
+            dup_receipt, dup_balance = dup.receipt_number, customer.balance
+            db.session.rollback()
+            if is_fetch:
+                return jsonify({"ok": True, "receipt_number": dup_receipt,
+                                "new_balance": str(dup_balance), "duplicate": True})
+            flash(f"Duplicate ignored — this transaction was already recorded (Invoice #{dup_receipt}).", "warning")
+            return redirect(redirect_to)
 
         # Overpayment (forgiven) — for the user-facing notice only.
         preview = previous_balance + amount_sold - amount_paid
