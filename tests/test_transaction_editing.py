@@ -125,3 +125,27 @@ def test_adjust_balance_decrease_creates_credit(app, db, env):
     client.post(f"/customers/{cid}/adjust-balance",
                 data={"direction": "decrease", "amount": "40", "reason": "goodwill"})
     assert _bal(db, cid) == Decimal("60.00")
+
+
+def test_new_customer_opening_balance_creates_invoice(app, db):
+    from app.models import User, Customer, Invoice
+    u = User(username="boss", role="owner", is_active=True); u.set_password("pw")
+    db.session.add(u); db.session.commit()
+    client = app.test_client()
+    client.post("/login", data={"username": "boss", "password": "pw"})
+    client.post("/customers/new",
+                data={"name": "Opener", "status": "active", "balance": "200"})
+    c = Customer.query.filter_by(name="Opener").one()
+    assert c.balance == Decimal("200.00")
+    inv = Invoice.query.filter_by(customer_id=c.id).one()
+    assert inv.amount == Decimal("200.00") and "Opening balance" in (inv.description or "")
+
+
+def test_edit_customer_ignores_balance_field(app, db, env):
+    # Editing other fields must not let a raw balance through.
+    client, cid = env
+    client.post(f"/customers/{cid}/invoices/add",
+                data={"amount": "100", "invoice_date": "2026-02-01"})
+    client.post(f"/customers/{cid}/edit",
+                data={"name": "Renamed", "status": "active", "balance": "9999"})
+    assert _bal(db, cid) == Decimal("100.00")  # unchanged by the raw field

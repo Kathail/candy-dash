@@ -101,14 +101,15 @@
                   placeholder="Any additional notes...">{{ customer.notes if customer and customer.notes else '' }}</textarea>
       </div>
 
-      <!-- Balance -->
+      <!-- Opening Balance (create only) -->
+      {% if not customer %}
       <div>
-        <label for="balance" class="block text-sm font-medium text-gray-300 mb-1">Balance</label>
+        <label for="balance" class="block text-sm font-medium text-gray-300 mb-1">Opening balance</label>
         <input type="number" name="balance" id="balance" step="0.01" inputmode="decimal"
-               value="{{ customer.balance if customer and customer.balance is not none else '0.00' }}"
-               class="w-full theme-input rounded-lg min-h-[44px]"
-               placeholder="0.00">
+               value="0.00" class="theme-input w-full">
+        <p class="text-2xs text-muted mt-1">Creates a backdated opening invoice. Adjust later via the customer's Adjust balance action.</p>
       </div>
+      {% endif %}
 
       <!-- Tax Exempt -->
       <div class="flex items-center gap-2">

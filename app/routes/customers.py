@@ -298,13 +298,22 @@ def new():
             city=request.form.get("city", "").strip(),
             phone=request.form.get("phone", "").strip(),
             notes=request.form.get("notes", "").strip(),
-            balance=balance,
+            balance=Decimal("0"),
             status=status,
             tax_exempt=bool(request.form.get("tax_exempt")),
             lead_source=request.form.get("lead_source", "").strip() or None,
         )
         db.session.add(customer)
         db.session.flush()
+
+        if balance > 0:
+            db.session.add(Invoice(
+                customer_id=customer.id, amount=balance,
+                invoice_date=date.today(), status="unpaid",
+                description="Opening balance", created_by=current_user.id,
+            ))
+            db.session.flush()
+            recompute_customer(customer.id)
 
         desc = f"Customer '{customer.name}' created."
         if balance > 0:
@@ -347,34 +356,24 @@ def edit(id):
             flash("Invalid status.", "error")
             return render_template("customer_form.html", customer=customer), 400
 
-        try:
-            balance = Decimal(request.form.get("balance", "0") or "0")
-        except (InvalidOperation, ValueError):
-            flash("Invalid balance amount.", "error")
-            return render_template("customer_form.html", customer=customer), 400
-
-        old_balance = customer.balance
         customer.name = name
         customer.customer_code = request.form.get("customer_code", "").strip() or None
         customer.address = request.form.get("address", "").strip()
         customer.city = request.form.get("city", "").strip()
         customer.phone = request.form.get("phone", "").strip()
         customer.notes = request.form.get("notes", "").strip()
-        customer.balance = balance
         customer.status = status
         customer.tax_exempt = bool(request.form.get("tax_exempt"))
         customer.lead_source = request.form.get("lead_source", "").strip() or None
 
         desc = f"Customer '{customer.name}' updated."
-        if old_balance != balance:
-            desc += f" Balance: ${old_balance:,.2f} → ${balance:,.2f}."
         db.session.add(ActivityLog(
             customer_id=customer.id,
             user_id=current_user.id,
             action="customer_edited",
             description=desc,
         ))
-        audit("customer_edited", f"Edited customer '{customer.name}'" + (f" Balance: ${old_balance:,.2f} → ${balance:,.2f}" if old_balance != balance else ""))
+        audit("customer_edited", f"Edited customer '{customer.name}'")
         db.session.commit()
 
         flash(f"Customer '{customer.name}' updated.", "success")
