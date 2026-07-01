@@ -109,3 +109,19 @@ def test_edit_invoice_amount_recomputes(app, db, env):
                 data={"amount": "175", "invoice_date": "2026-02-01"})
     assert _bal(db, cid) == Decimal("175.00")
     assert Invoice.query.get(inv.id).amount == Decimal("175.00")
+
+
+def test_adjust_balance_increase_creates_invoice(app, db, env):
+    client, cid = env
+    client.post(f"/customers/{cid}/adjust-balance",
+                data={"direction": "increase", "amount": "30", "reason": "missed charge"})
+    assert _bal(db, cid) == Decimal("30.00")
+
+
+def test_adjust_balance_decrease_creates_credit(app, db, env):
+    client, cid = env
+    client.post(f"/customers/{cid}/invoices/add",
+                data={"amount": "100", "invoice_date": "2026-02-01"})
+    client.post(f"/customers/{cid}/adjust-balance",
+                data={"direction": "decrease", "amount": "40", "reason": "goodwill"})
+    assert _bal(db, cid) == Decimal("60.00")

@@ -1075,6 +1075,58 @@ def delete_note(id, note_id):
 
 
 # ---------------------------------------------------------------------------
+# Balance Adjustment
+# ---------------------------------------------------------------------------
+
+@bp.route("/<int:id>/adjust-balance", methods=["POST"])
+@login_required
+@admin_required
+def adjust_balance(id):
+    """Owner/admin: explicit balance adjustment via a real transaction (no raw set)."""
+    direction = request.form.get("direction", "increase")
+    reason = request.form.get("reason", "").strip() or "Manual adjustment"
+    try:
+        amount = Decimal(request.form.get("amount", "0") or "0")
+    except (InvalidOperation, ValueError):
+        flash("Invalid amount.", "error")
+        return redirect(url_for("customers.profile", id=id))
+    if amount <= 0:
+        flash("Amount must be greater than zero.", "error")
+        return redirect(url_for("customers.profile", id=id))
+
+    try:
+        customer = db.session.query(Customer).filter_by(id=id).with_for_update().one()
+        if direction == "decrease":
+            db.session.add(Payment(
+                customer_id=customer.id, amount=amount, amount_sold=Decimal("0"),
+                payment_type="other", receipt_number=generate_receipt_number(),
+                previous_balance=customer.balance, notes=f"Adjustment: {reason}",
+                recorded_by=current_user.id,
+            ))
+        else:
+            db.session.add(Invoice(
+                customer_id=customer.id, amount=amount, invoice_date=date.today(),
+                status="unpaid", description=f"Adjustment: {reason}",
+                created_by=current_user.id,
+            ))
+        db.session.flush()
+        new_balance = recompute_customer(customer.id)
+        db.session.add(ActivityLog(
+            customer_id=customer.id, user_id=current_user.id, action="balance_adjusted",
+            description=f"Balance {direction}d by ${amount:,.2f} ({reason}). Now ${new_balance:,.2f}.",
+        ))
+        audit("balance_adjusted", f"{direction} ${amount:,.2f} for '{customer.name}': {reason}")
+        db.session.commit()
+    except Exception:
+        logging.exception("Balance adjustment failed")
+        db.session.rollback()
+        flash("An error occurred while adjusting the balance.", "error")
+        return redirect(url_for("customers.profile", id=id))
+
+    flash(f"Balance adjusted by ${amount:,.2f}.", "success")
+    return redirect(url_for("customers.profile", id=id))
+
+
 # Invoice PDF
 # ---------------------------------------------------------------------------
 
