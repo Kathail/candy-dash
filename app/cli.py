@@ -14,6 +14,22 @@ def register_cli(app: Flask) -> None:
     app.cli.add_command(_mail_group)
     app.cli.add_command(_backup_group)
 
+    @app.cli.command("reconcile-balances")
+    @click.option("--apply", is_flag=True, help="Write balancing rows (default: dry run).")
+    def reconcile_balances_cmd(apply):
+        """Make stored balances reproducible by the recompute engine."""
+        from app.reconcile import reconcile_balances
+        rows = reconcile_balances(apply=apply)
+        if not rows:
+            click.echo("All balances already reconcile. Nothing to do.")
+            return
+        click.echo(f"{'APPLIED' if apply else 'DRY RUN'} — {len(rows)} customer(s):")
+        for r in rows:
+            click.echo(f"  #{r['customer_id']} {r['name']}: stored {r['stored']} "
+                       f"vs recomputed {r['recomputed']} → {r['action']} {abs(r['gap'])}")
+        if not apply:
+            click.echo("Re-run with --apply to write these rows.")
+
 
 _mail_group = AppGroup("mail", help="Email utilities.")
 
