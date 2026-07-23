@@ -8,7 +8,8 @@ from flask_login import login_required
 from sqlalchemy import func
 
 from app import db
-from app.helpers import staff_required, export_response, parse_date_range, generate_hst_report_pdf
+from app.helpers import (staff_required, export_response, parse_date_range,
+                         generate_hst_report_pdf, generate_report_pdf, pdf_money)
 from app.models import Customer, Invoice
 
 bp = Blueprint("reports", __name__, url_prefix="/reports")
@@ -48,6 +49,14 @@ def before_request():
 def _parse_date_range():
     """Parse date range using shared helper, capped at MAX_REPORT_DAYS."""
     return parse_date_range(max_days=MAX_REPORT_DAYS)
+
+
+def _pdf_labels(start, end):
+    """(period_label, generated_label) for branded report PDFs."""
+    return (
+        f"{start.strftime('%B %d, %Y')} – {end.strftime('%B %d, %Y')}",
+        date.today().strftime("%B %d, %Y"),
+    )
 
 
 def hst_breakdown(start_date, end_date):
@@ -104,11 +113,34 @@ def daily_sales():
         .order_by(Invoice.invoice_date.desc())
     )
 
-    if fmt in ("csv", "xlsx", "pdf"):
+    filename = f"daily_sales_{start.strftime('%Y%m%d')}_{end.strftime('%Y%m%d')}"
+
+    if fmt == "pdf":
+        all_rows = query.all()
+        gt = sum((r.total for r in all_rows), Decimal("0"))
+        gc = sum(r.count for r in all_rows)
+        period_label, generated_label = _pdf_labels(start, end)
+        return generate_report_pdf(
+            title="Daily Sales", period_label=period_label, generated_label=generated_label,
+            summary=[{"label": "Total Sales", "value": pdf_money(gt), "color": "green"},
+                     {"label": "Invoices", "value": str(gc), "color": "ink"}],
+            sections=[{
+                "heading": "Day by Day",
+                "header": ["Date", "Sales", "Total"],
+                "widths": [3.5, 1.6, 2.2],
+                "align": ["left", "center", "right"],
+                "rows": [[r.invoice_date.strftime("%a, %b %d, %Y"), str(r.count), pdf_money(r.total)]
+                         for r in all_rows],
+                "total": ["Total", str(gc), pdf_money(gt)],
+                "empty": "No sales for this period.",
+            }],
+            filename=f"{filename}.pdf",
+        )
+
+    if fmt in ("csv", "xlsx"):
         rows = query.all()
         headers = ["Date", "Sales Count", "Total"]
         export_rows = [(r.invoice_date.strftime("%Y-%m-%d"), r.count, f"{r.total:.2f}") for r in rows]
-        filename = f"daily_sales_{start.strftime('%Y%m%d')}_{end.strftime('%Y%m%d')}"
         return export_response(export_rows, headers, filename, fmt, title="Daily Sales")
 
     rows = query.all()
@@ -194,15 +226,46 @@ def financial():
         .order_by(func.sum(Invoice.amount).desc())
     )
 
-    # Export gets all data
-    if fmt in ("csv", "xlsx", "pdf"):
+    filename = f"sales_report_{start.strftime('%Y%m%d')}_{end.strftime('%Y%m%d')}"
+
+    if fmt == "pdf":
+        by_customer_all = by_customer_query.limit(500).all()
+        period_label, generated_label = _pdf_labels(start, end)
+        return generate_report_pdf(
+            title="Sales Report", period_label=period_label, generated_label=generated_label,
+            summary=[{"label": "Total Sales", "value": pdf_money(summary.total), "color": "green"},
+                     {"label": "Invoices", "value": str(summary.count), "color": "ink"}],
+            sections=[
+                {
+                    "heading": "By City",
+                    "header": ["City", "Sales", "Total"],
+                    "widths": [3.8, 1.5, 2.0],
+                    "align": ["left", "center", "right"],
+                    "rows": [[r.city or "No City", str(r.count), pdf_money(r.total)] for r in by_city],
+                    "total": ["Total", str(summary.count), pdf_money(summary.total)],
+                    "empty": "No data for this period.",
+                },
+                {
+                    "heading": "By Customer",
+                    "header": ["Customer", "City", "Sales", "Total"],
+                    "widths": [3.0, 1.8, 0.8, 1.7],
+                    "align": ["left", "left", "center", "right"],
+                    "rows": [[r.name or "Unknown", r.city or "", str(r.count), pdf_money(r.total)]
+                             for r in by_customer_all],
+                    "total": ["Total", "", str(summary.count), pdf_money(summary.total)],
+                    "empty": "No data for this period.",
+                },
+            ],
+            filename=f"{filename}.pdf",
+        )
+
+    if fmt in ("csv", "xlsx"):
         by_customer = by_customer_query.limit(500).all()
         headers = ["Customer", "City", "Sales Count", "Total"]
         rows = [
             (row.name, row.city or "", row.count, f"{row.total:.2f}")
             for row in by_customer
         ]
-        filename = f"sales_report_{start.strftime('%Y%m%d')}_{end.strftime('%Y%m%d')}"
         return export_response(rows, headers, filename, fmt, title="Sales Report")
 
     # Paginate for display (SQL-level)
@@ -353,7 +416,47 @@ def tax_exempt():
         .order_by(Invoice.invoice_date.desc(), Customer.name)
     )
 
-    if fmt in ("csv", "xlsx", "pdf"):
+    filename = f"tax_exempt_sales_{start.strftime('%Y%m%d')}_{end.strftime('%Y%m%d')}"
+
+    if fmt == "pdf":
+        rows = base_query.limit(500).all()
+        agg = (
+            db.session.query(
+                func.count(Invoice.id),
+                func.coalesce(func.sum(Invoice.amount), Decimal("0")),
+                func.count(func.distinct(Customer.id)),
+            )
+            .join(Customer, Invoice.customer_id == Customer.id)
+            .filter(
+                Customer.tax_exempt.is_(True),
+                Invoice.invoice_date >= start_date,
+                Invoice.invoice_date <= end_date,
+                Invoice.status != "void",
+            )
+            .first()
+        )
+        ex_count, ex_total, ex_customers = agg[0], agg[1], agg[2]
+        period_label, generated_label = _pdf_labels(start, end)
+        return generate_report_pdf(
+            title="Tax-Exempt Sales", period_label=period_label, generated_label=generated_label,
+            summary=[{"label": "Total Exempt Sales", "value": pdf_money(ex_total), "color": "blue"},
+                     {"label": "Invoices", "value": str(ex_count), "color": "ink"},
+                     {"label": "Customers", "value": str(ex_customers), "color": "ink"}],
+            sections=[{
+                "heading": "Tax-Exempt Invoices",
+                "header": ["Date", "Invoice #", "Customer", "City", "Amount"],
+                "widths": [1.1, 1.6, 2.3, 1.3, 1.0],
+                "align": ["left", "left", "left", "left", "right"],
+                "rows": [[r.invoice_date.strftime("%b %d, %Y"), r.invoice_number or "—",
+                          r.customer_name or "Unknown", r.city or "", pdf_money(r.amount)]
+                         for r in rows],
+                "total": ["Total", "", "", "", pdf_money(ex_total)],
+                "empty": "No tax-exempt sales for this period.",
+            }],
+            filename=f"{filename}.pdf",
+        )
+
+    if fmt in ("csv", "xlsx"):
         rows = base_query.limit(500).all()
         headers = ["Date", "Invoice #", "Customer", "City", "Amount"]
         export_rows = [
@@ -366,7 +469,6 @@ def tax_exempt():
             )
             for r in rows
         ]
-        filename = f"tax_exempt_sales_{start.strftime('%Y%m%d')}_{end.strftime('%Y%m%d')}"
         return export_response(export_rows, headers, filename, fmt, title="Tax Exempt Sales")
 
     # Summary KPIs (after export early-return to avoid unnecessary queries)
