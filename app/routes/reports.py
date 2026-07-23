@@ -1,20 +1,40 @@
 """Reporting routes with CSV and Excel export support."""
 
 from datetime import datetime, timezone, date
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from flask import Blueprint, render_template, request, flash
 from flask_login import login_required
 from sqlalchemy import func
 
 from app import db
-from app.helpers import staff_required, export_response, parse_date_range
+from app.helpers import staff_required, export_response, parse_date_range, generate_hst_report_pdf
 from app.models import Customer, Invoice
 
 bp = Blueprint("reports", __name__, url_prefix="/reports")
 
 # Maximum report range to prevent full-table scans
 MAX_REPORT_DAYS = 366
+
+# Ontario HST. Sales were entered tax-INCLUSIVE (the total already contains the
+# tax), so the tax portion is backed out of each gross amount for reporting.
+HST_RATE = Decimal("0.13")
+HST_DIVISOR = Decimal("1") + HST_RATE  # 1.13
+_CENTS = Decimal("0.01")
+
+
+def split_hst(gross, exempt):
+    """Split a tax-inclusive gross total into (net_sales, hst_collected).
+
+    Tax-exempt customers have no tax component: net == gross, hst == 0.
+    For taxable customers the tax is backed out of the gross so that
+    net + hst == gross exactly (net rounded to the cent, hst is the remainder).
+    """
+    gross = Decimal(gross or 0)
+    if exempt:
+        return gross, Decimal("0.00")
+    net = (gross / HST_DIVISOR).quantize(_CENTS, rounding=ROUND_HALF_UP)
+    return net, gross - net
 
 
 @bp.before_request
@@ -28,6 +48,31 @@ def before_request():
 def _parse_date_range():
     """Parse date range using shared helper, capped at MAX_REPORT_DAYS."""
     return parse_date_range(max_days=MAX_REPORT_DAYS)
+
+
+def hst_breakdown(start_date, end_date):
+    """Gross/net/HST split for a period, summed per-customer so the figures
+    match the HST report exactly. Gross is the sales total as entered; net_of_hst
+    is gross with the 13% HST removed from taxable sales only.
+    """
+    rows = (
+        db.session.query(
+            Customer.tax_exempt,
+            func.coalesce(func.sum(Invoice.amount), Decimal("0")).label("gross"),
+        )
+        .join(Invoice, Invoice.customer_id == Customer.id)
+        .filter(Invoice.invoice_date >= start_date, Invoice.invoice_date <= end_date,
+                Invoice.status != "void")
+        .group_by(Customer.id, Customer.tax_exempt)
+        .all()
+    )
+    gross = net_of_hst = hst = Decimal("0.00")
+    for is_exempt, g in rows:
+        net, tax = split_hst(g, is_exempt)
+        gross += g
+        net_of_hst += net
+        hst += tax
+    return {"gross": gross, "net_of_hst": net_of_hst, "hst": hst}
 
 
 
@@ -94,6 +139,7 @@ def daily_sales():
         chart_data=chart_data,
         grand_total=grand_total,
         grand_count=grand_count,
+        breakdown=hst_breakdown(start_date, end_date),
         start=start,
         end=end,
         page=page,
@@ -172,6 +218,7 @@ def financial():
         summary=summary,
         by_city=by_city,
         by_customer=by_customer,
+        breakdown=hst_breakdown(start_date, end_date),
         start=start,
         end=end,
         page=page,
@@ -181,7 +228,12 @@ def financial():
 
 @bp.route("/tax")
 def tax():
-    """Tax report: sales grouped by tax-exempt vs taxable customers."""
+    """HST report: sales entered tax-inclusive, with the tax backed out.
+
+    Each gross (as-entered) total is split into net sales + HST collected at
+    the fixed Ontario 13% rate. Tax-exempt customers show zero HST. The
+    HST-collected totals are what the accountant needs for remittance.
+    """
     start, end = _parse_date_range()
     fmt = request.args.get("format", "").lower()
 
@@ -199,59 +251,75 @@ def tax():
         .join(Invoice, Invoice.customer_id == Customer.id)
         .filter(Invoice.invoice_date >= start_date, Invoice.invoice_date <= end_date, Invoice.status != "void")
         .group_by(Customer.id, Customer.name, Customer.city, Customer.tax_exempt)
+        .order_by(Customer.tax_exempt.desc(), func.sum(Invoice.amount).desc())
     )
 
-    if fmt in ("csv", "xlsx", "pdf"):
-        all_rows = (
-            base_query
-            .order_by(Customer.tax_exempt.desc(), func.sum(Invoice.amount).desc())
-            .limit(500)
-            .all()
-        )
-        headers = ["Customer", "City", "Tax Exempt", "Sales Count", "Total"]
-        export_rows = [
-            (r.name, r.city or "", "Yes" if r.tax_exempt else "No", r.count, f"{r.total:.2f}")
-            for r in all_rows
-        ]
-        filename = f"tax_report_{start.strftime('%Y%m%d')}_{end.strftime('%Y%m%d')}"
-        return export_response(export_rows, headers, filename, fmt, title="Tax Report")
+    # Build per-customer rows with the HST split, plus running subtotals so the
+    # report foots exactly (totals are the sum of the displayed rows).
+    taxable_rows, exempt_rows = [], []
+    tax_gross = tax_net = tax_hst = Decimal("0.00")
+    ex_gross = Decimal("0.00")
 
-    taxable_rows = (
-        base_query
-        .filter(Customer.tax_exempt.isnot(True))
-        .order_by(func.sum(Invoice.amount).desc())
-        .all()
-    )
-    exempt_rows = (
-        base_query
-        .filter(Customer.tax_exempt.is_(True))
-        .order_by(func.sum(Invoice.amount).desc())
-        .all()
-    )
-
-    totals_query = (
-        db.session.query(
-            Customer.tax_exempt,
-            func.coalesce(func.sum(Invoice.amount), Decimal("0")).label("total"),
-        )
-        .join(Invoice, Invoice.customer_id == Customer.id)
-        .filter(Invoice.invoice_date >= start_date, Invoice.invoice_date <= end_date, Invoice.status != "void")
-        .group_by(Customer.tax_exempt)
-    )
-    taxable_total = Decimal("0")
-    exempt_total = Decimal("0")
-    for is_exempt, total in totals_query:
-        if is_exempt:
-            exempt_total = total
+    for r in base_query.limit(500).all():
+        net, hst = split_hst(r.total, r.tax_exempt)
+        row = {
+            "name": r.name,
+            "city": r.city,
+            "count": r.count,
+            "gross": r.total,
+            "net": net,
+            "hst": hst,
+        }
+        if r.tax_exempt:
+            exempt_rows.append(row)
+            ex_gross += r.total
         else:
-            taxable_total = total
+            taxable_rows.append(row)
+            tax_gross += r.total
+            tax_net += net
+            tax_hst += hst
+
+    filename_base = f"hst_report_{start.strftime('%Y%m%d')}_{end.strftime('%Y%m%d')}"
+
+    if fmt == "pdf":
+        totals = {
+            "taxable_net": tax_net, "taxable_hst": tax_hst, "taxable_gross": tax_gross,
+            "exempt_gross": ex_gross,
+            "total_net": tax_net + ex_gross, "total_hst": tax_hst,
+            "total_gross": tax_gross + ex_gross,
+        }
+        return generate_hst_report_pdf(
+            period_label=f"{start.strftime('%B %d, %Y')} – {end.strftime('%B %d, %Y')}",
+            generated_label=date.today().strftime("%B %d, %Y"),
+            taxable_rows=taxable_rows, exempt_rows=exempt_rows,
+            totals=totals, hst_rate=HST_RATE,
+            filename=f"{filename_base}.pdf",
+        )
+
+    if fmt in ("csv", "xlsx"):
+        headers = ["Customer", "City", "Tax Exempt", "Sales Count",
+                   "Net Sales", "HST Collected", "Gross (as entered)"]
+        export_rows = [
+            (row["name"], row["city"] or "",
+             "Yes" if not is_taxable else "No", row["count"],
+             f"{row['net']:.2f}", f"{row['hst']:.2f}", f"{row['gross']:.2f}")
+            for is_taxable, rows in ((True, taxable_rows), (False, exempt_rows))
+            for row in rows
+        ]
+        return export_response(export_rows, headers, filename_base, fmt, title="HST Report")
 
     return render_template(
         "reports/tax.html",
         taxable_rows=taxable_rows,
         exempt_rows=exempt_rows,
-        taxable_total=taxable_total,
-        exempt_total=exempt_total,
+        hst_rate=HST_RATE,
+        taxable_net=tax_net,
+        taxable_hst=tax_hst,
+        taxable_total=tax_gross,
+        exempt_total=ex_gross,
+        total_net=tax_net + ex_gross,
+        total_hst=tax_hst,
+        total_gross=tax_gross + ex_gross,
         start=start,
         end=end,
     )

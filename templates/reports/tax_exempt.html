@@ -23,22 +23,22 @@
       <div class="flex gap-1.5">
         <a href="{{ url_for('reports.tax_exempt', start_date=start.strftime('%Y-%m-%d'), end_date=end.strftime('%Y-%m-%d'), format='csv') }}"
            aria-label="Download as CSV"
-           class="inline-flex items-center gap-1.5 px-3 py-2 bg-gray-700 border border-gray-600 text-sm font-medium rounded-lg text-gray-300 hover:bg-gray-600 transition-colors btn-press min-h-[44px]">
+           class="inline-flex items-center gap-1.5 px-3 py-2 bg-panel border border-app text-sm font-medium rounded-lg text-muted hover:bg-panel-hover transition-colors btn-press min-h-[44px]">
           <svg class="w-3.5 h-3.5" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
           CSV
         </a>
         <a href="{{ url_for('reports.tax_exempt', start_date=start.strftime('%Y-%m-%d'), end_date=end.strftime('%Y-%m-%d'), format='xlsx') }}"
            aria-label="Download as Excel"
-           class="inline-flex items-center gap-1.5 px-3 py-2 bg-gray-700 border border-gray-600 text-sm font-medium rounded-lg text-gray-300 hover:bg-gray-600 transition-colors btn-press min-h-[44px]">
+           class="inline-flex items-center gap-1.5 px-3 py-2 bg-panel border border-app text-sm font-medium rounded-lg text-muted hover:bg-panel-hover transition-colors btn-press min-h-[44px]">
           <svg class="w-3.5 h-3.5" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
           Excel
         </a>
         <a href="{{ url_for('reports.tax_exempt', start_date=start.strftime('%Y-%m-%d'), end_date=end.strftime('%Y-%m-%d'), format='pdf') }}"
-           class="inline-flex items-center gap-1.5 px-3 py-2 bg-gray-700 border border-gray-600 text-sm font-medium rounded-lg text-gray-300 hover:bg-gray-600 transition-colors btn-press min-h-[44px]">
+           class="inline-flex items-center gap-1.5 px-3 py-2 bg-panel border border-app text-sm font-medium rounded-lg text-muted hover:bg-panel-hover transition-colors btn-press min-h-[44px]">
           <svg class="w-3.5 h-3.5" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z"/></svg>
           PDF
         </a>
-        <button onclick="window.print()" class="inline-flex items-center gap-1.5 px-3 py-2 bg-gray-700 border border-gray-600 text-sm font-medium rounded-lg text-gray-300 hover:bg-gray-600 transition-colors btn-press min-h-[44px] no-print">
+        <button onclick="window.print()" class="inline-flex items-center gap-1.5 px-3 py-2 bg-panel border border-app text-sm font-medium rounded-lg text-muted hover:bg-panel-hover transition-colors btn-press min-h-[44px] no-print">
           <svg class="w-3.5 h-3.5" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/></svg>
           Print
         </button>
@@ -51,7 +51,7 @@
   {% include "reports/_date_controls.html" %}
 
   {# -- KPI Cards -- #}
-  <div class="grid grid-cols-3 gap-3">
+  <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
     <div class="bg-panel rounded-xl border border-app p-4 animate-fade-in-up stagger-1">
       <p class="text-2xs font-semibold text-gray-500 uppercase tracking-wider">Total Exempt Sales</p>
       <p class="text-xl font-bold text-blue-400 mt-1">{{ summary.total|currency }}</p>
@@ -78,7 +78,7 @@
       <span class="text-2xs text-gray-500 ml-auto">{{ summary.total|currency }}</span>
     </div>
     {% if rows %}
-    <div class="divide-y divide-gray-700">
+    <div class="divide-y divide-white/[0.04]">
       {% for row in rows %}
       <div class="flex items-center justify-between px-5 py-3 hover:bg-gray-700/50 transition">
         <div class="flex items-center gap-3">

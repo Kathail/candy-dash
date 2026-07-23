@@ -18,6 +18,12 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, Tabl
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib import colors
 
+# Business identity for accountant-facing documents. HST number / address are
+# optional and read from the environment so they can be set without a code change.
+COMPANY_NAME = "Northern Sweet Supply"
+COMPANY_HST_NUMBER = os.environ.get("COMPANY_HST_NUMBER")  # e.g. "12345 6789 RT0001"
+COMPANY_ADDRESS = os.environ.get("COMPANY_ADDRESS")        # optional, one line
+
 
 def sanitize_csv_value(val):
     """Prevent CSV formula injection by prefixing dangerous characters."""
@@ -76,8 +82,14 @@ def safe_redirect(target):
     return default
 
 
-def get_needs_attention(limit=5):
-    """Return customers not visited in 30+ days. Shared by dashboard and analytics."""
+def get_needs_attention(limit=5, min_days=30, stale_first=False):
+    """Return customers not visited in `min_days`+ days (or never).
+
+    Shared by dashboard and analytics; callers pass the threshold they want.
+    `stale_first` orders customers with a real (but overdue) last visit ahead of
+    never-visited ones, so the most-overdue serviced customers surface first
+    instead of being crowded out by never-visited entries.
+    """
     from datetime import timedelta
     from sqlalchemy import func as sa_func
     from app import db
@@ -102,9 +114,10 @@ def get_needs_attention(limit=5):
         .filter(Customer.status == "active")
         .filter(db.or_(
             subq.c.last_visit.is_(None),
-            subq.c.last_visit < today - timedelta(days=30),
+            subq.c.last_visit < today - timedelta(days=min_days),
         ))
-        .order_by(subq.c.last_visit.asc().nullsfirst())
+        .order_by(subq.c.last_visit.asc().nullslast() if stale_first
+                  else subq.c.last_visit.asc().nullsfirst())
         .limit(limit)
         .all()
     )
@@ -489,3 +502,159 @@ def generate_receipt_pdf(payment, customer):
     doc.build(elements)
     buffer.seek(0)
     return buffer.getvalue()
+
+
+def generate_hst_report_pdf(*, period_label, generated_label, taxable_rows,
+                            exempt_rows, totals, hst_rate, filename):
+    """Accountant-ready HST summary PDF.
+
+    Branded header (logo + company + optional HST registration number), a
+    summary panel with the three key figures, then per-customer detail tables
+    for taxable and tax-exempt sales, each footing to a bold Total row.
+    Returns a Flask PDF response.
+    """
+    import os
+    from reportlab.platypus import Image
+    from xml.sax.saxutils import escape as xml_escape
+
+    ink    = colors.HexColor("#111827")
+    muted  = colors.HexColor("#6b7280")
+    hair   = colors.HexColor("#d1d5db")
+    head_bg = colors.HexColor("#374151")
+    panel  = colors.HexColor("#f3f4f6")
+    zebra  = colors.HexColor("#f9fafb")
+    green  = colors.HexColor("#047857")
+    indigo = colors.HexColor("#4338ca")
+
+    def money(v):
+        return f"${(v or Decimal('0')):,.2f}"
+
+    styles = getSampleStyleSheet()
+    company_style = ParagraphStyle("Co", parent=styles["Heading1"], fontSize=18,
+                                   alignment=1, textColor=ink, spaceAfter=1)
+    title_style = ParagraphStyle("T", parent=styles["Heading2"], fontSize=12,
+                                 alignment=1, textColor=muted, spaceAfter=3)
+    meta_style = ParagraphStyle("M", parent=styles["Normal"], fontSize=9,
+                                alignment=1, textColor=muted, leading=13)
+    section_style = ParagraphStyle("S", parent=styles["Heading3"], fontSize=11,
+                                   textColor=ink, spaceBefore=4, spaceAfter=5)
+    name_style = ParagraphStyle("N", parent=styles["Normal"], fontSize=8.5,
+                                textColor=ink, leading=11)
+    footer_style = ParagraphStyle("F", parent=styles["Normal"], fontSize=8,
+                                  textColor=muted, alignment=1, leading=11)
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=letter, topMargin=0.5 * inch,
+                            leftMargin=0.5 * inch, rightMargin=0.5 * inch,
+                            bottomMargin=0.6 * inch)
+    elements = []
+
+    # Branded header
+    logo_path = os.path.join(os.path.dirname(os.path.dirname(__file__)),
+                             "static", "img", "logo.png")
+    if os.path.exists(logo_path):
+        try:
+            logo = Image(logo_path, width=0.9 * inch, height=0.9 * inch)
+            logo.hAlign = "CENTER"
+            elements.append(logo)
+            elements.append(Spacer(1, 6))
+        except Exception:
+            pass
+    elements.append(Paragraph(COMPANY_NAME, company_style))
+    elements.append(Paragraph("HST Report", title_style))
+    meta = f"Reporting period: {period_label}<br/>Generated {generated_label}"
+    if COMPANY_ADDRESS:
+        meta = f"{xml_escape(COMPANY_ADDRESS)}<br/>" + meta
+    if COMPANY_HST_NUMBER:
+        meta += f"<br/>HST Registration No. {xml_escape(COMPANY_HST_NUMBER)}"
+    elements.append(Paragraph(meta, meta_style))
+    elements.append(Spacer(1, 0.28 * inch))
+
+    # Summary panel — the three figures the accountant needs
+    summary = Table(
+        [["Net Sales", "HST Collected (%d%%)" % int(hst_rate * 100), "Gross (as entered)"],
+         [money(totals["total_net"]), money(totals["total_hst"]), money(totals["total_gross"])]],
+        colWidths=[2.43 * inch, 2.44 * inch, 2.43 * inch],
+    )
+    summary.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), panel),
+        ("BOX", (0, 0), (-1, -1), 0.75, hair),
+        ("INNERGRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#e5e7eb")),
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 0), (-1, 0), 8), ("TEXTCOLOR", (0, 0), (-1, 0), muted),
+        ("FONTNAME", (0, 1), (-1, 1), "Helvetica-Bold"), ("FONTSIZE", (0, 1), (-1, 1), 15),
+        ("TEXTCOLOR", (0, 1), (0, 1), green), ("TEXTCOLOR", (1, 1), (1, 1), indigo),
+        ("TEXTCOLOR", (2, 1), (2, 1), ink),
+        ("TOPPADDING", (0, 0), (-1, 0), 9), ("TOPPADDING", (0, 1), (-1, 1), 2),
+        ("BOTTOMPADDING", (0, 1), (-1, 1), 11),
+    ]))
+    elements.append(summary)
+    elements.append(Spacer(1, 0.3 * inch))
+
+    def _detail(section, header, rows, widths, total_row, hilite=()):
+        elements.append(Paragraph(section, section_style))
+        data = [header]
+        for r in rows:
+            data.append(r)
+        data.append(total_row)
+        t = Table(data, colWidths=widths, repeatRows=1)
+        style = [
+            ("BACKGROUND", (0, 0), (-1, 0), head_bg),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, -1), 8),
+            ("ALIGN", (2, 0), (-1, -1), "RIGHT"),
+            ("ALIGN", (2, 0), (2, -1), "CENTER"),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -2), [colors.white, zebra]),
+            ("LINEBELOW", (0, 0), (-1, 0), 0.75, colors.HexColor("#4b5563")),
+            ("LINEABOVE", (0, -1), (-1, -1), 0.75, muted),
+            ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
+            ("BACKGROUND", (0, -1), (-1, -1), panel),
+            ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ]
+        for col, colr in hilite:
+            style.append(("TEXTCOLOR", (col, -1), (col, -1), colr))
+        t.setStyle(TableStyle(style))
+        elements.append(t)
+
+    # Taxable detail
+    _detail(
+        "Taxable Sales",
+        ["Customer", "City", "Sales", "Net Sales", "HST", "Gross"],
+        [[Paragraph(xml_escape(r["name"] or "Unknown"), name_style),
+          Paragraph(xml_escape(r["city"] or ""), name_style),
+          str(r["count"]), money(r["net"]), money(r["hst"]), money(r["gross"])]
+         for r in taxable_rows],
+        [2.3 * inch, 1.4 * inch, 0.55 * inch, 1.05 * inch, 0.95 * inch, 1.05 * inch],
+        ["Total", "", "", money(totals["taxable_net"]), money(totals["taxable_hst"]),
+         money(totals["taxable_gross"])],
+        hilite=((3, green), (4, indigo)),
+    )
+
+    if exempt_rows:
+        elements.append(Spacer(1, 0.25 * inch))
+        _detail(
+            "Tax-Exempt Sales (no HST)",
+            ["Customer", "City", "Sales", "Gross"],
+            [[Paragraph(xml_escape(r["name"] or "Unknown"), name_style),
+              Paragraph(xml_escape(r["city"] or ""), name_style),
+              str(r["count"]), money(r["gross"])]
+             for r in exempt_rows],
+            [2.9 * inch, 2.0 * inch, 0.7 * inch, 1.2 * inch],
+            ["Total", "", "", money(totals["exempt_gross"])],
+        )
+
+    elements.append(Spacer(1, 0.3 * inch))
+    elements.append(Paragraph(
+        "HST at %d%% (Ontario). Net + HST = Gross." % int(hst_rate * 100),
+        footer_style))
+
+    doc.build(elements)
+    buf.seek(0)
+    safe = filename.replace('"', "").replace("\r", "").replace("\n", "")
+    from flask import Response
+    return Response(buf.getvalue(), mimetype="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{safe}"'})

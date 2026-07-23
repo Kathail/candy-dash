@@ -129,9 +129,9 @@ def index():
         for row in week_schedule
     ]
 
-    # Needs attention: active customers not visited in 30+ days (top 5)
+    # Needs attention: active customers not visited in 90+ days (top 5)
     from app.helpers import get_needs_attention
-    attention_list = get_needs_attention(limit=5)
+    attention_list = get_needs_attention(limit=5, min_days=90, stale_first=True)
 
     # Top balances (top 5 customers with highest balance)
     top_balances = (

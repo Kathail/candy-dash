@@ -136,13 +136,13 @@
       <a href="{{ url_for('balances.index') }}" class="text-xs font-semibold text-indigo-400 hover:text-indigo-300">View all →</a>
     </header>
 
-    <div class="bg-panel rounded-xl border border-app overflow-hidden divide-y divide-gray-700/50">
+    <div class="space-y-2">
       {% for customer in top_balances %}
       {% set tier = 'high' if customer.balance >= 2000 else ('mid' if customer.balance >= 1000 else 'low') %}
       {% set display_name = customer.name|title if customer.name and customer.name == customer.name.lower() else customer.name %}
       <a href="{{ url_for('customers.profile', id=customer.id) }}"
-         class="dash-card flex items-center gap-4 px-4 py-4 hover:bg-gray-700/40 hover:shadow-lg hover:shadow-amber-900/10 transition-all
-                {% if tier == 'high' %}border-l-[3px] border-amber-400{% elif tier == 'mid' %}border-l-[3px] border-amber-500/55{% else %}border-l-[3px] border-amber-600/30{% endif %}">
+         class="dash-card flex items-center gap-4 px-4 py-4 rounded-xl transition-all hover:shadow-lg hover:shadow-amber-900/10
+                {% if tier == 'high' %}bg-amber-500/[0.07] hover:bg-amber-500/[0.11]{% else %}bg-panel hover:bg-panel-hover{% endif %}">
         <div class="flex-1 min-w-0">
           <p class="text-[17px] font-semibold text-gray-100 truncate leading-tight">{{ display_name }}</p>
           <p class="text-[13px] text-faint mt-0.5">{{ (customer.city or '—')|title }}</p>
@@ -173,17 +173,17 @@
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>
           </svg>
         </div>
-        <h2 class="text-xs font-bold text-rose-400 uppercase tracking-wider">{% if is_all_never %}Never Visited{% else %}Needs a Visit{% endif %}</h2>
-        <span class="text-xs text-muted">— {{ attention_list|length }}{% if not is_all_never and never_count %} · {{ never_count }} never{% endif %}</span>
+        <h2 class="text-xs font-bold text-rose-400 uppercase tracking-wider">90+ Days</h2>
+        <span class="text-xs text-muted">— {{ attention_list|length }}{% if never_count %} · {{ never_count }} never{% endif %}</span>
       </div>
-      <span class="text-xs text-faint">{% if is_all_never %}no visit history{% else %}stale customers{% endif %}</span>
+      <span class="text-xs text-faint">not visited in 90+ days</span>
     </header>
 
-    <div class="bg-panel rounded-xl border border-app overflow-hidden divide-y divide-gray-700/50">
+    <div class="space-y-2">
       {% for store in attention_list %}
       {% set urgency = 'never' if store.days_since is none else ('high' if store.days_since > 60 else ('mid' if store.days_since > 45 else 'low')) %}
-      <div class="flex items-center gap-3 px-4 py-3 transition-colors hover:bg-gray-700/40
-                  {% if urgency == 'never' or urgency == 'high' %}border-l-[3px] border-rose-500/60{% elif urgency == 'mid' %}border-l-[3px] border-rose-500/40{% else %}border-l-[3px] border-amber-500/40{% endif %}">
+      <div class="flex items-center gap-3 px-4 py-3 rounded-xl transition-colors
+                  {% if urgency == 'never' or urgency == 'high' %}bg-rose-500/[0.06] hover:bg-rose-500/[0.1]{% else %}bg-panel hover:bg-panel-hover{% endif %}">
         <span class="w-7 h-7 rounded-md bg-gray-700/40 flex items-center justify-center flex-shrink-0">
           <svg aria-hidden="true" class="w-4 h-4 text-gray-400" fill="currentColor" viewBox="0 0 20 20">
             <path fill-rule="evenodd" d="M5.05 4.05a7 7 0 119.9 9.9L10 18.9l-4.95-4.95a7 7 0 010-9.9zM10 11a2 2 0 100-4 2 2 0 000 4z" clip-rule="evenodd"/>
