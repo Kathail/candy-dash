@@ -1,7 +1,9 @@
 """Shared helpers: decorators, PDF generation, template filters."""
 
 import io
+import re
 from decimal import Decimal
+from itertools import islice
 from datetime import datetime, timezone, date
 from zoneinfo import ZoneInfo
 
@@ -243,32 +245,193 @@ def parse_date_range_optional():
     return start, end
 
 
-def xlsx_response(rows, headers, filename):
-    """Build an Excel download response using openpyxl in write-only mode."""
+# --- Excel export formatting -------------------------------------------------
+# These workbooks go to the bookkeeper and the accountant, so columns are typed
+# and formatted from the header name. Every conversion is validated against the
+# actual value, so a misclassified header degrades to plain text rather than
+# corrupting data.
+
+XLSX_MONEY_FORMAT = "#,##0.00"
+XLSX_INT_FORMAT = "0"
+XLSX_DATE_FORMAT = "yyyy-mm-dd"
+XLSX_DATETIME_FORMAT = "yyyy-mm-dd hh:mm AM/PM"
+
+# Rows buffered to measure column widths before the sheet header is written.
+# openpyxl's write-only mode streams the <cols> block ahead of the rows, so
+# widths cannot be set after appending; sampling a bounded prefix keeps the
+# export streaming for large result sets.
+XLSX_WIDTH_SAMPLE_ROWS = 500
+XLSX_MIN_WIDTH = 9
+XLSX_MAX_WIDTH = 45
+
+_XLSX_MONEY_TOKENS = (
+    "amount", "balance", "total", "sales", "hst", "gross", "net", "price",
+    "cost", "paid", "subtotal", "revenue", "credit", "debit", "tax collected",
+)
+_XLSX_INT_TOKENS = ("count", "sequence", "qty", "quantity")
+
+
+def _xlsx_column_kind(header):
+    """Classify a column as int / money / date / text from its header name."""
+    h = str(header or "").strip().lower()
+    # Counts and identifiers first: "Sales Count" contains "sales" but is not money.
+    if h == "id" or h.endswith(" id") or any(t in h for t in _XLSX_INT_TOKENS):
+        return "int"
+    if any(t in h for t in _XLSX_MONEY_TOKENS):
+        return "money"
+    # Only a trailing "date"/"at" — "Completed" is a Yes/No flag, "Completed At" is not.
+    if h == "date" or h.endswith("date") or h.endswith(" at"):
+        return "date"
+    return "text"
+
+
+def _xlsx_parse_datetime(val):
+    """Parse an exported date string. Returns (value, number_format) or (None, None)."""
+    if isinstance(val, datetime):
+        return val, XLSX_DATETIME_FORMAT
+    if isinstance(val, date):
+        return val, XLSX_DATE_FORMAT
+    if not isinstance(val, str) or not val.strip():
+        return None, None
+    text = val.strip()
+    try:
+        return datetime.strptime(text, "%Y-%m-%d").date(), XLSX_DATE_FORMAT
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%d %I:%M %p", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            return datetime.strptime(text, fmt), XLSX_DATETIME_FORMAT
+        except ValueError:
+            continue
+    return None, None
+
+
+def _xlsx_typed_value(val, kind):
+    """Return (value, number_format) for a cell, falling back to sanitized text."""
+    if val is None or (isinstance(val, str) and not val.strip()):
+        return None, None
+
+    if kind == "money":
+        try:
+            return float(val), XLSX_MONEY_FORMAT
+        except (ValueError, TypeError, ArithmeticError):
+            pass
+    elif kind == "int":
+        try:
+            if isinstance(val, str):
+                return int(val.strip()), XLSX_INT_FORMAT
+            if isinstance(val, bool):
+                raise ValueError
+            if isinstance(val, int):
+                return val, XLSX_INT_FORMAT
+            if float(val).is_integer():
+                return int(val), XLSX_INT_FORMAT
+        except (ValueError, TypeError, ArithmeticError):
+            pass
+    elif kind == "date":
+        parsed, fmt = _xlsx_parse_datetime(val)
+        if parsed is not None:
+            return parsed, fmt
+
+    return sanitize_csv_value(val), None
+
+
+def _xlsx_display_width(val):
+    """Approximate the rendered width of a cell value in characters."""
+    if val is None:
+        return 0
+    if isinstance(val, float):
+        # Money renders with thousands separators: 20764.54 -> "20,764.54"
+        return len(f"{val:,.2f}")
+    if isinstance(val, datetime):
+        return len("2026-07-13 04:10 PM")
+    if isinstance(val, date):
+        return len("2026-07-13")
+    return len(str(val))
+
+
+def _xlsx_sheet_title(title):
+    """Excel sheet names: max 31 chars, no []:*?/\\ characters."""
+    if not title:
+        return "Export"
+    clean = re.sub(r"[\[\]:*?/\\]", " ", str(title)).strip()
+    return clean[:31] or "Export"
+
+
+def xlsx_response(rows, headers, filename, title=None):
+    """Build a formatted Excel download using openpyxl in write-only mode."""
     try:
         from openpyxl import Workbook
+        from openpyxl.cell import WriteOnlyCell
+        from openpyxl.styles import Alignment, Font, PatternFill
+        from openpyxl.utils import get_column_letter
     except ImportError:
         from flask import Response
         return Response("openpyxl is not installed.", status=500)
 
+    kinds = [_xlsx_column_kind(h) for h in headers]
+    ncols = len(headers)
+
+    def typed(row):
+        """Pad or trim a row to the header width and type each cell."""
+        cells = list(row)[:ncols]
+        cells += [None] * (ncols - len(cells))
+        return [_xlsx_typed_value(v, kinds[i]) for i, v in enumerate(cells)]
+
+    # Buffer a bounded prefix so column widths can be measured before writing.
+    row_iter = iter(rows)
+    sample = [typed(r) for r in islice(row_iter, XLSX_WIDTH_SAMPLE_ROWS)]
+
+    widths = [len(str(h)) for h in headers]
+    for typed_row in sample:
+        for i, (val, _) in enumerate(typed_row):
+            w = _xlsx_display_width(val)
+            if w > widths[i]:
+                widths[i] = w
+
     # write_only mode streams cells to disk instead of holding the workbook in memory
     wb = Workbook(write_only=True)
-    ws = wb.create_sheet()
-    ws.append(headers)
-    for row in rows:
-        typed_row = []
-        for cell in row:
-            val = sanitize_csv_value(cell)
-            # Try to store numeric strings as actual numbers for Excel formulas/sorting
-            # Skip date-like strings (YYYY-MM-DD) to avoid mangling them
-            if isinstance(val, str) and not (len(val) >= 10 and val[4:5] == "-" and val[7:8] == "-"):
-                try:
-                    typed_row.append(float(val) if "." in val else int(val))
-                    continue
-                except (ValueError, TypeError):
-                    pass
-            typed_row.append(val)
-        ws.append(typed_row)
+    ws = wb.create_sheet(_xlsx_sheet_title(title))
+
+    for i, w in enumerate(widths):
+        ws.column_dimensions[get_column_letter(i + 1)].width = min(
+            max(w + 2, XLSX_MIN_WIDTH), XLSX_MAX_WIDTH
+        )
+    ws.freeze_panes = "A2"
+
+    header_font = Font(bold=True, color="FFFFFF")
+    header_fill = PatternFill("solid", fgColor="1F3864")
+    header_align = Alignment(horizontal="center", vertical="center")
+    header_cells = []
+    for h in headers:
+        c = WriteOnlyCell(ws, value=h)
+        c.font = header_font
+        c.fill = header_fill
+        c.alignment = header_align
+        header_cells.append(c)
+    ws.append(header_cells)
+
+    def emit(typed_row):
+        out = []
+        for val, fmt in typed_row:
+            if fmt is None:
+                out.append(val)
+                continue
+            c = WriteOnlyCell(ws, value=val)
+            c.number_format = fmt
+            out.append(c)
+        ws.append(out)
+
+    written = 0
+    for typed_row in sample:
+        emit(typed_row)
+        written += 1
+    for row in row_iter:
+        emit(typed(row))
+        written += 1
+
+    if written:
+        ws.auto_filter.ref = f"A1:{get_column_letter(ncols)}{written + 1}"
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -360,7 +523,7 @@ def pdf_table_response(rows, headers, filename, title=None):
 def export_response(rows, headers, filename_base, fmt="csv", title=None):
     """Return rows in the requested format (csv, xlsx, or pdf)."""
     if fmt == "xlsx":
-        return xlsx_response(rows, headers, f"{filename_base}.xlsx")
+        return xlsx_response(rows, headers, f"{filename_base}.xlsx", title=title)
     elif fmt == "pdf":
         return pdf_table_response(rows, headers, f"{filename_base}.pdf", title=title)
     return csv_response(rows, headers, f"{filename_base}.csv")
