@@ -205,19 +205,14 @@ def index():
     prev_profit = float(prev_total_revenue) - prev_total_purchases
     profit_margin = round((profit / float(total_revenue)) * 100, 1) if total_revenue else 0.0
 
-    # Count only sale rows (amount_sold > 0) so payment-only collections don't dilute AOV
+    # Count all payment transactions in period for the Payments KPI card
     total_payments = db.session.query(func.count(Payment.id)).filter(
         Payment.payment_date >= range_start,
-        Payment.amount_sold > 0,
     ).scalar() or 0
     prev_total_payments = db.session.query(func.count(Payment.id)).filter(
         Payment.payment_date >= prev_range_start,
         Payment.payment_date < range_start,
-        Payment.amount_sold > 0,
     ).scalar() or 0
-
-    avg_order_value = round(total_revenue / total_payments, 2) if total_payments else 0
-    prev_avg_order = round(prev_total_revenue / prev_total_payments, 2) if prev_total_payments else 0
 
     active_customers = Customer.query.filter(Customer.status == "active").count()
 

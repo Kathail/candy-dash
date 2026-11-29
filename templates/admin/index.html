@@ -78,7 +78,7 @@
             <td class="px-5 py-3 whitespace-nowrap text-right text-sm">
               <a href="{{ url_for('admin.edit_user', id=user.id) }}"
                  class="text-indigo-400 hover:text-indigo-300 font-medium mr-3 btn-press transition-colors">Edit</a>
-              <button @click="document.getElementById('reset-pw-' + {{ user.id }}).classList.toggle('hidden')"
+              <button type="button" onclick="document.getElementById('reset-pw-{{ user.id }}').classList.toggle('hidden')"
                       class="text-gray-500 hover:text-gray-300 font-medium btn-press transition-colors">Reset Password</button>
             </td>
           </tr>
@@ -109,7 +109,7 @@
     <!-- Mobile Cards -->
     <div class="sm:hidden divide-y divide-gray-700">
       {% for user in users %}
-      <div class="p-4">
+      <div class="p-4" x-data="{ showReset: false }">
         <div class="flex items-center justify-between mb-2">
           <p class="font-medium text-gray-100">{{ user.username }}</p>
           <div class="flex items-center gap-2">
@@ -130,10 +130,10 @@
           </div>
         </div>
         <p class="text-sm text-gray-500 mb-2">{{ user.email or 'No email' }}</p>
-        <div class="flex gap-2" x-data="{ showReset: false }">
+        <div class="flex gap-2">
           <a href="{{ url_for('admin.edit_user', id=user.id) }}"
              class="text-sm text-indigo-400 hover:text-indigo-300 font-medium btn-press transition-colors">Edit</a>
-          <button @click="showReset = !showReset"
+          <button type="button" @click="showReset = !showReset"
                   class="text-sm text-gray-500 hover:text-gray-300 font-medium btn-press transition-colors">Reset Password</button>
         </div>
         <template x-if="showReset">

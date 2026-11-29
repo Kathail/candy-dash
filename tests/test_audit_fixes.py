@@ -503,3 +503,57 @@ def test_all_major_pages_render_200(app, db):
     for url in endpoints:
         resp = client.get(url)
         assert resp.status_code == 200, f"{url} returned {resp.status_code}"
+
+
+def test_second_audit_template_and_analytics_fixes(app, db):
+    """Verify analytics Payments KPI, admin reset-password markup, leads RBAC/count, demo profile, and local dates."""
+    from app.models import Customer, Payment
+
+    owner = _make_user(db, "boss", "owner")
+    _make_user(db, "bk", "bookkeeper")
+    _make_user(db, "demo", "demo", "demopassword123")
+
+    c = Customer(name="Coll Co", status="active", balance=Decimal("100"))
+    db.session.add(c)
+    db.session.flush()
+    # Payment-only collection (amount_sold=0) + sale payment -> Payments KPI must count BOTH (2)
+    db.session.add_all([
+        Payment(customer_id=c.id, amount=Decimal("50"), amount_sold=Decimal("0"),
+                receipt_number="INV-20260406-0001", previous_balance=Decimal("100")),
+        Payment(customer_id=c.id, amount=Decimal("50"), amount_sold=Decimal("50"),
+                receipt_number="INV-20260406-0002", previous_balance=Decimal("50")),
+    ])
+    # 12 leads (> 10 per page) to confirm pagination.total is rendered instead of leads|length
+    for i in range(12):
+        db.session.add(Customer(name=f"Lead {i:02d}", status="lead", balance=Decimal("0")))
+    db.session.commit()
+
+    # Owner checks: analytics Payments KPI includes collection-only payment, admin reset-pw works, leads shows 12
+    client = app.test_client()
+    _login(client, "boss")
+
+    analytics_html = client.get("/analytics/").get_data(as_text=True)
+    assert ">Payments<" in analytics_html
+    assert ">2<" in analytics_html
+
+    admin_html = client.get("/admin/").get_data(as_text=True)
+    assert f"onclick=\"document.getElementById('reset-pw-{owner.id}').classList.toggle('hidden')\"" in admin_html
+    assert '<div class="p-4" x-data="{ showReset: false }">' in admin_html
+
+    leads_owner_html = client.get("/leads/").get_data(as_text=True)
+    assert "12 leads" in leads_owner_html
+    assert "/leads/import-csv" in leads_owner_html
+
+    # No UTC toISOString date rollover left in planner/reports templates
+    assert "toISOString().split('T')[0]" not in client.get("/planner/").get_data(as_text=True)
+    assert "toISOString().split('T')[0]" not in client.get("/reports/").get_data(as_text=True)
+
+    # Bookkeeper does NOT see admin-only Leads CSV import button/modal
+    client.post("/logout")
+    _login(client, "bk")
+    assert "/leads/import-csv" not in client.get("/leads/").get_data(as_text=True)
+
+    # Demo user does NOT see Change Password link on /profile
+    client.post("/logout")
+    _login(client, "demo", "demopassword123")
+    assert "/change-password" not in client.get("/profile").get_data(as_text=True)

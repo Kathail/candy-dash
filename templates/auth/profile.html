@@ -68,6 +68,7 @@
 
   {# ── Actions ── #}
   <div class="space-y-3 animate-fade-in-up stagger-3">
+    {% if not current_user.is_demo %}
     <a href="{{ url_for('auth.change_password') }}"
        class="flex items-center justify-between bg-panel rounded-xl border border-app px-5 py-4 hover:bg-gray-700/50 transition">
       <div class="flex items-center gap-3">
@@ -85,6 +86,7 @@
         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
       </svg>
     </a>
+    {% endif %}
 
     {% if current_user.is_admin or current_user.role == 'owner' %}
     <a href="{{ url_for('admin.index') }}"

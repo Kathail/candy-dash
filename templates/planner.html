@@ -440,7 +440,7 @@ function plannerApp() {
     get calendarCells() {
       const firstDay = new Date(this.currentYear, this.currentMonth, 1).getDay();
       const daysInMonth = new Date(this.currentYear, this.currentMonth + 1, 0).getDate();
-      const cells = [], todayStr = today.toISOString().split('T')[0];
+      const cells = [], todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
       for (let i = 0; i < firstDay; i++) cells.push({ key: 'empty-' + i, day: '', date: null, stopCount: 0 });
       for (let d = 1; d <= daysInMonth; d++) {
         const ds = `${this.currentYear}-${String(this.currentMonth + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
