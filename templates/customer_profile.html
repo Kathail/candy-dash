@@ -99,7 +99,8 @@
         {% if customer.address %}
         <div>
           <dt class="text-xs font-medium text-gray-500">Address</dt>
-          <dd class="mt-1 text-sm text-gray-100"><a href="https://maps.google.com/?q={{ customer.address|urlencode }}" target="_blank" rel="noopener" class="text-indigo-400 hover:underline">{{ customer.address }}</a></dd>
+          {% set maps_q = customer.address ~ (', ' ~ customer.city if customer.city else '') %}
+          <dd class="mt-1 text-sm text-gray-100"><a href="https://www.google.com/maps/search/?api=1&query={{ maps_q|urlencode }}" target="_blank" rel="noopener noreferrer" class="text-indigo-400 hover:underline">{{ customer.address }}</a></dd>
         </div>
         {% endif %}
         {% if customer.city %}
@@ -140,13 +141,29 @@
     <div class="bg-panel rounded-xl shadow-sm border border-app p-5 flex flex-col" x-data="{ activeForm: null }">
       <div class="flex items-center justify-between mb-3">
         <h3 class="text-sm font-semibold text-gray-500 uppercase tracking-wide">Balance</h3>
-        <a href="{{ url_for('customers.statement_pdf', id=customer.id) }}" target="_blank" rel="noopener noreferrer"
-           class="inline-flex items-center gap-1 text-xs font-medium text-indigo-400 hover:text-indigo-300 transition-colors btn-press">
-          <svg aria-hidden="true" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
-          </svg>
-          Statement PDF
-        </a>
+        <div class="relative" x-data="{ open: false }">
+          <button type="button" @click="open = !open"
+                  class="inline-flex items-center gap-1 text-xs font-medium text-indigo-400 hover:text-indigo-300 transition-colors btn-press">
+            <svg aria-hidden="true" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
+            </svg>
+            Statement PDF
+            <svg aria-hidden="true" class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+          </button>
+          <div x-show="open" @click.outside="open = false" x-transition x-cloak
+               class="absolute right-0 mt-1.5 w-44 bg-panel border border-app rounded-xl shadow-xl py-1 z-30">
+            <a href="{{ url_for('customers.statement_pdf', id=customer.id) }}" target="_blank" rel="noopener noreferrer" @click="open = false"
+               class="block px-3 py-2 text-xs text-gray-200 hover:bg-panel-hover transition-colors">Full History</a>
+            {% if today is defined %}
+            <a href="{{ url_for('customers.statement_pdf', id=customer.id, start_date=stmt_30d, end_date=today.isoformat()) }}" target="_blank" rel="noopener noreferrer" @click="open = false"
+               class="block px-3 py-2 text-xs text-gray-200 hover:bg-panel-hover transition-colors">Last 30 Days</a>
+            <a href="{{ url_for('customers.statement_pdf', id=customer.id, start_date=stmt_90d, end_date=today.isoformat()) }}" target="_blank" rel="noopener noreferrer" @click="open = false"
+               class="block px-3 py-2 text-xs text-gray-200 hover:bg-panel-hover transition-colors">Last 90 Days</a>
+            <a href="{{ url_for('customers.statement_pdf', id=customer.id, start_date=stmt_ytd, end_date=today.isoformat()) }}" target="_blank" rel="noopener noreferrer" @click="open = false"
+               class="block px-3 py-2 text-xs text-gray-200 hover:bg-panel-hover transition-colors">This Year (YTD)</a>
+            {% endif %}
+          </div>
+        </div>
       </div>
       <p class="text-3xl font-bold {{ 'text-amber-400' if customer.balance and customer.balance > 0 else 'text-green-400' }} mb-4">
         {{ customer.balance|currency }}
@@ -198,7 +215,7 @@
             <div class="flex flex-wrap gap-1.5 mb-3">
               {% for val, label in [('cash', 'Cash'), ('cheque', 'Cheque'), ('credit', 'Credit'), ('debit', 'Debit'), ('etransfer', 'E-Transfer'), ('scholtens', 'Scholtens'), ('other', 'Other')] %}
               <button type="button" @click="pt = '{{ val }}'"
-                      :class="pt === '{{ val }}' ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-gray-700 text-gray-400 border-gray-600 hover:bg-gray-600'"
+                      :class="pt === '{{ val }}' ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-panel text-muted border-app hover:bg-panel-hover'"
                       class="px-3 py-2 text-xs font-medium rounded-lg border transition-colors btn-press min-h-[44px]">
                 {{ label }}
               </button>
@@ -569,6 +586,12 @@
 
         {% endfor %}
       </div>
+      {% if payments_total_count is defined and payments_total_count > payments|length %}
+      <p class="text-xs text-gray-500 text-center mt-2">
+        Showing latest {{ payments|length }} of {{ payments_total_count }} payments &mdash;
+        <a href="{{ url_for('customers.statement_pdf', id=customer.id) }}" target="_blank" rel="noopener noreferrer" class="text-indigo-400 hover:text-indigo-300 underline">download Statement PDF</a> for full history.
+      </p>
+      {% endif %}
       {% else %}
       <div class="bg-panel rounded-xl shadow-sm border border-app p-8 text-center">
         <p class="text-sm text-gray-500">No transactions yet.</p>

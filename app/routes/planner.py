@@ -124,6 +124,7 @@ def index():
             "city": s.customer.city or "",
             "sequence": s.sequence,
             "completed": s.completed,
+            "notes": s.notes or "",
         }
         for s in stops
     ]
@@ -239,6 +240,7 @@ def add_stop():
             "city": customer.city or "",
             "sequence": stop.sequence,
             "completed": False,
+            "notes": stop.notes or "",
         })
 
     flash(f"{customer.name} added to route on {route_date.isoformat()}.", "success")
@@ -312,7 +314,8 @@ def add_city():
             "added": added,
             "stops": [
                 {"id": s.id, "customer_id": s.customer_id, "customer_name": s.customer.name,
-                 "city": s.customer.city or "", "sequence": s.sequence, "completed": s.completed}
+                 "city": s.customer.city or "", "sequence": s.sequence, "completed": s.completed,
+                 "notes": s.notes or ""}
                 for s in all_stops
             ],
         })

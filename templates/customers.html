@@ -4,7 +4,8 @@
 {% block page_title %}Customers{% endblock %}
 
 {% block content %}
-<div class="max-w-3xl space-y-5" x-data="{ showFilters: false }">
+{% set current_sort = sort ~ ('_' ~ direction if direction != 'asc' else '') %}
+<div class="max-w-3xl space-y-5" x-data="{ showFilters: {{ 'true' if status_filter or city_filter or current_sort != 'city' else 'false' }} }">
 
   {# -- Header -- #}
   <div class="flex items-center justify-between animate-fade-in-up">
@@ -42,6 +43,7 @@
              class="w-full theme-input rounded-xl text-sm min-h-[44px]" style="padding-left: 2.25rem;">
       {% if status_filter %}<input type="hidden" name="status" value="{{ status_filter }}">{% endif %}
       {% if city_filter %}<input type="hidden" name="city" value="{{ city_filter }}">{% endif %}
+      {% if current_sort != 'city' %}<input type="hidden" name="sort" value="{{ current_sort }}">{% endif %}
     </form>
     <button @click="showFilters = !showFilters" aria-label="Toggle filters"
             :class="showFilters ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-panel text-muted border-app'"
@@ -49,7 +51,7 @@
       <svg aria-hidden="true" class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z"/>
       </svg>
-      {% if status_filter or city_filter %}
+      {% if status_filter or city_filter or current_sort != 'city' %}
       <span class="w-2 h-2 rounded-full bg-indigo-400"></span>
       {% endif %}
     </button>
@@ -75,7 +77,16 @@
         <option value="{{ city }}" {% if city == city_filter %}selected{% endif %}>{{ city }}</option>
         {% endfor %}
       </select>
-      {% if status_filter or city_filter %}
+      <select name="sort" onchange="this.form.submit()"
+              aria-label="Sort customers"
+              class="theme-input rounded-xl text-sm min-h-[44px]">
+        <option value="city" {% if current_sort == 'city' %}selected{% endif %}>Group by City</option>
+        <option value="name" {% if current_sort == 'name' %}selected{% endif %}>Name A–Z</option>
+        <option value="name_desc" {% if current_sort == 'name_desc' %}selected{% endif %}>Name Z–A</option>
+        <option value="balance_desc" {% if current_sort == 'balance_desc' %}selected{% endif %}>Balance High–Low</option>
+        <option value="balance" {% if current_sort == 'balance' %}selected{% endif %}>Balance Low–High</option>
+      </select>
+      {% if status_filter or city_filter or current_sort != 'city' %}
       <a href="{{ url_for('customers.index', q=q) }}" class="inline-flex items-center px-3 min-h-[44px] text-sm text-gray-500 hover:text-gray-300 transition-colors btn-press">Clear</a>
       {% endif %}
     </form>
@@ -179,18 +190,18 @@
           </svg>
         </a>
         {% endif %}
-        <form method="post" action="{{ url_for('planner.add_stop') }}" @click.stop x-data="{ added: false }"
-              @submit.prevent="fetch($el.action, { method: 'POST', body: new FormData($el), headers: { 'X-Requested-With': 'XMLHttpRequest' } }).then(r => { if (r.ok) { added = true; setTimeout(() => added = false, 2000) } }).catch(() => {})">
+        <form method="post" action="{{ url_for('planner.add_stop') }}" @click.stop x-data="{ state: 'idle' }"
+              @submit.prevent="if (state !== 'idle') return; state = 'saving'; fetch($el.action, { method: 'POST', body: new FormData($el), headers: { 'X-Requested-With': 'XMLHttpRequest' } }).then(r => { if (r.ok) { state = 'added'; document.dispatchEvent(new CustomEvent('show-toast', { detail: { message: 'Added to today\'s route', category: 'success' } })); } else if (r.status === 409) { state = 'added'; document.dispatchEvent(new CustomEvent('show-toast', { detail: { message: 'Already on today\'s route', category: 'info' } })); } else { state = 'idle'; document.dispatchEvent(new CustomEvent('show-toast', { detail: { message: 'Could not add stop', category: 'error' } })); } }).catch(() => { state = 'idle'; document.dispatchEvent(new CustomEvent('show-toast', { detail: { message: 'Network error', category: 'error' } })); })">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <input type="hidden" name="customer_id" value="{{ customer.id }}">
           <input type="hidden" name="route_date" value="{{ today.isoformat() }}">
-          <button type="submit" aria-label="Add to route" title="Add to today's route"
-                  class="p-1.5 rounded-lg text-indigo-500/70 hover:text-indigo-400 hover:bg-indigo-500/10 transition-colors btn-press"
-                  :class="added && 'text-green-400 bg-green-500/10'">
-            <svg aria-hidden="true" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" x-show="!added">
+          <button type="submit" :disabled="state !== 'idle'" aria-label="Add to today's route" title="Add to today's route"
+                  class="p-2.5 rounded-lg text-indigo-500/70 hover:text-indigo-400 hover:bg-indigo-500/10 transition-colors btn-press min-h-[44px] min-w-[44px] inline-flex items-center justify-center"
+                  :class="state === 'added' && 'text-green-400 bg-green-500/10'">
+            <svg aria-hidden="true" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" x-show="state !== 'added'">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/>
             </svg>
-            <svg aria-hidden="true" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" x-show="added" x-cloak>
+            <svg aria-hidden="true" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" x-show="state === 'added'" x-cloak>
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/>
             </svg>
           </button>

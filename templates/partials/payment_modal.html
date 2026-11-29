@@ -41,9 +41,15 @@
             </div>
 
             <div x-show="selectedCustomer" x-cloak class="mb-4 px-3 py-2 bg-amber-500/10 border border-amber-500/20 rounded-lg">
-                <div class="flex items-center justify-between">
+                <div class="flex items-center justify-between gap-2">
                     <span class="text-xs text-amber-400">Current Balance</span>
-                    <span class="text-sm font-bold text-amber-400" x-text="'$' + Number(selectedCustomer?.balance || 0).toFixed(2)"></span>
+                    <div class="flex items-center gap-2">
+                        <span class="text-sm font-bold text-amber-400" x-text="'$' + Number(selectedCustomer?.balance || 0).toFixed(2)"></span>
+                        <button type="button" x-show="fullPayAmount > 0" @click="payFull()"
+                                class="text-2xs font-semibold text-emerald-400 hover:text-emerald-300 px-2 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/20 transition-colors btn-press">
+                            Pay full ($<span x-text="fullPayAmount.toFixed(2)"></span>)
+                        </button>
+                    </div>
                 </div>
             </div>
 

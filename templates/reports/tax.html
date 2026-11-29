@@ -88,14 +88,14 @@
     </div>
     <div class="divide-y divide-white/[0.04]">
       {% for row in taxable_rows %}
-      <div class="px-5 py-3 transition hover:bg-gray-700/50 even:bg-white/[0.02] flex flex-col gap-2.5 sm:flex-row sm:items-center sm:gap-3">
+      <a href="{{ url_for('customers.profile', id=row.customer_id) }}" class="px-5 py-3 transition hover:bg-gray-700/50 even:bg-white/[0.02] flex flex-col gap-2.5 sm:flex-row sm:items-center sm:gap-3">
         <div class="flex items-center gap-3 flex-1 min-w-0">
           {% set colors = ['bg-indigo-500/20 text-indigo-400', 'bg-purple-500/20 text-purple-400', 'bg-blue-500/20 text-blue-400', 'bg-emerald-500/20 text-emerald-400', 'bg-amber-500/20 text-amber-400', 'bg-rose-500/20 text-rose-400'] %}
           <div class="avatar-initials {{ colors[loop.index0 % 6] }}">
             {{ (row.name or '?')[:2] }}
           </div>
           <div class="min-w-0">
-            <p class="text-sm font-medium text-gray-100 truncate">{{ row.name or 'Unknown' }}</p>
+            <p class="text-sm font-medium text-gray-100 hover:text-indigo-300 truncate">{{ row.name or 'Unknown' }}</p>
             <p class="text-2xs text-gray-500">{{ row.city or 'No city' }} &middot; {{ row.count }} sale{{ 's' if row.count != 1 else '' }}</p>
           </div>
         </div>
@@ -113,7 +113,7 @@
             <span class="text-sm font-bold text-gray-100">{{ row.gross|currency }}</span>
           </div>
         </div>
-      </div>
+      </a>
       {% endfor %}
     </div>
     <div class="px-5 py-3.5 border-t border-app bg-gray-800/50 tabular-nums flex flex-col gap-2.5 sm:flex-row sm:items-center sm:gap-3">
@@ -154,19 +154,19 @@
     {% if exempt_rows %}
     <div class="divide-y divide-white/[0.04]">
       {% for row in exempt_rows %}
-      <div class="flex items-center justify-between gap-3 px-5 py-3 hover:bg-gray-700/50 even:bg-white/[0.02] transition">
+      <a href="{{ url_for('customers.profile', id=row.customer_id) }}" class="flex items-center justify-between gap-3 px-5 py-3 hover:bg-gray-700/50 even:bg-white/[0.02] transition">
         <div class="flex items-center gap-3 min-w-0">
           {% set colors = ['bg-blue-500/20 text-blue-400', 'bg-cyan-500/20 text-cyan-400', 'bg-indigo-500/20 text-indigo-400', 'bg-purple-500/20 text-purple-400', 'bg-emerald-500/20 text-emerald-400', 'bg-amber-500/20 text-amber-400'] %}
           <div class="avatar-initials {{ colors[loop.index0 % 6] }}">
             {{ (row.name or '?')[:2] }}
           </div>
           <div class="min-w-0">
-            <p class="text-sm font-medium text-gray-100 truncate">{{ row.name or 'Unknown' }}</p>
+            <p class="text-sm font-medium text-gray-100 hover:text-indigo-300 truncate">{{ row.name or 'Unknown' }}</p>
             <p class="text-2xs text-gray-500">{{ row.city or 'No city' }} &middot; {{ row.count }} sale{{ 's' if row.count != 1 else '' }}</p>
           </div>
         </div>
         <span class="text-sm font-bold text-gray-100 tabular-nums shrink-0">{{ row.gross|currency }}</span>
-      </div>
+      </a>
       {% endfor %}
     </div>
     {% else %}

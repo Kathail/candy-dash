@@ -114,7 +114,19 @@
         const bal = Number(this.selectedCustomer?.balance || 0);
         const sold = Number(this.amountSold) || 0;
         const paid = Number(this.amountPaid) || 0;
-        return bal + sold - paid;
+        return Math.max(0, bal + sold - paid);
+      },
+
+      get fullPayAmount() {
+        const bal = Number(this.selectedCustomer?.balance || 0);
+        const sold = Number(this.amountSold) || 0;
+        return Math.max(0, bal + sold);
+      },
+
+      payFull() {
+        if (this.fullPayAmount > 0) {
+          this.amountPaid = this.fullPayAmount.toFixed(2);
+        }
       },
 
       trapFocus(e) {
@@ -170,7 +182,8 @@
             { signal: this._controller.signal }
           );
           if (!res.ok) { this.custResults = []; return; }
-          this.custResults = await res.json();
+          const raw = await res.json();
+          this.custResults = Array.isArray(raw) ? raw.filter(item => !item.type || item.type === "customer") : [];
           this.custDropdown = true;
         } catch (e) {
           if (e.name !== "AbortError") this.custResults = [];

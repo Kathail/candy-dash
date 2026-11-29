@@ -29,22 +29,22 @@
   {% if bucket_totals %}
   {% set bucket_styles = {
     'green': {
-      'active': 'border-green-500/40',
+      'active': 'border-green-500/60 bg-green-500/10',
       'inactive': 'border-app hover:border-green-500/30',
       'text': 'text-green-400',
     },
     'yellow': {
-      'active': 'border-yellow-500/40',
+      'active': 'border-yellow-500/60 bg-yellow-500/10',
       'inactive': 'border-app hover:border-yellow-500/30',
       'text': 'text-yellow-400',
     },
     'orange': {
-      'active': 'border-orange-500/40',
+      'active': 'border-orange-500/60 bg-orange-500/10',
       'inactive': 'border-app hover:border-orange-500/30',
       'text': 'text-orange-400',
     },
     'red': {
-      'active': 'border-red-500/40',
+      'active': 'border-red-500/60 bg-red-500/10',
       'inactive': 'border-app hover:border-red-500/30',
       'text': 'text-red-400',
     },
@@ -53,7 +53,8 @@
     {% set buckets = [('0-30', 'green', '0-30d'), ('31-60', 'yellow', '31-60d'), ('61-90', 'orange', '61-90d'), ('90+', 'red', '90+d')] %}
     {% for key, color, label in buckets %}
     {% set bucket_count = customers_with_aging_counts.get(key, 0) if customers_with_aging_counts is defined else 0 %}
-    <a href="{{ url_for('balances.index', bucket=key, city=city_filter, payment_type=payment_type_filter, sort=sort, q=q) }}"
+    <a href="{{ url_for('balances.index', bucket=(None if bucket_filter == key else key), city=city_filter, payment_type=payment_type_filter, sort=sort, q=q) }}"
+       aria-pressed="{{ 'true' if bucket_filter == key else 'false' }}"
        class="bg-panel rounded-xl border p-3 text-center btn-press transition-all
               {{ bucket_styles[color].active if bucket_filter == key else bucket_styles[color].inactive }}">
       <p class="text-lg font-bold {{ bucket_styles[color].text }}">{{ (bucket_totals.get(key, 0)) | currency }}</p>

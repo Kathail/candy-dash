@@ -80,14 +80,14 @@
     {% if rows %}
     <div class="divide-y divide-white/[0.04]">
       {% for row in rows %}
-      <div class="flex items-center justify-between px-5 py-3 hover:bg-gray-700/50 transition">
+      <a href="{{ url_for('customers.profile', id=row.customer_id) }}" class="flex items-center justify-between px-5 py-3 hover:bg-gray-700/50 transition">
         <div class="flex items-center gap-3">
           {% set colors = ['bg-blue-500/20 text-blue-400', 'bg-cyan-500/20 text-cyan-400', 'bg-indigo-500/20 text-indigo-400', 'bg-purple-500/20 text-purple-400', 'bg-emerald-500/20 text-emerald-400', 'bg-amber-500/20 text-amber-400'] %}
           <div class="avatar-initials {{ colors[loop.index0 % 6] }}">
             {{ (row.customer_name or '?')[:2] }}
           </div>
           <div>
-            <p class="text-sm font-medium text-gray-100">{{ row.customer_name or 'Unknown' }}</p>
+            <p class="text-sm font-medium text-gray-100 hover:text-indigo-300">{{ row.customer_name or 'Unknown' }}</p>
             <p class="text-2xs text-gray-500">
               {{ row.invoice_date|dateformat }} &middot; {{ row.city or 'No city' }}
               {% if row.invoice_number %} &middot; {{ row.invoice_number }}{% endif %}
@@ -95,7 +95,7 @@
           </div>
         </div>
         <span class="text-sm font-bold text-gray-100">{{ row.amount|currency }}</span>
-      </div>
+      </a>
       {% endfor %}
     </div>
     {% else %}

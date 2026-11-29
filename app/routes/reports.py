@@ -215,6 +215,7 @@ def financial():
     # By customer
     by_customer_query = (
         db.session.query(
+            Customer.id.label("customer_id"),
             Customer.name,
             Customer.city,
             func.count(Invoice.id).label("count"),
@@ -305,6 +306,7 @@ def tax():
 
     base_query = (
         db.session.query(
+            Customer.id.label("customer_id"),
             Customer.name,
             Customer.city,
             Customer.tax_exempt,
@@ -326,6 +328,7 @@ def tax():
     for r in base_query.all():
         net, hst = split_hst(r.total, r.tax_exempt)
         row = {
+            "customer_id": r.customer_id,
             "name": r.name,
             "city": r.city,
             "count": r.count,
@@ -423,6 +426,7 @@ def tax_exempt():
             Invoice.invoice_number,
             Invoice.amount,
             Invoice.status,
+            Customer.id.label("customer_id"),
             Customer.name.label("customer_name"),
             Customer.city,
         )

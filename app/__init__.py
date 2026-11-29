@@ -48,9 +48,12 @@ def create_app():
     app.config["SECRET_KEY"] = resolve_session_secret(secret_key)
 
     database_url = os.environ.get("DATABASE_URL", "sqlite:///candy_route.db")
-    # Render provides postgres:// but SQLAlchemy needs postgresql://
+    # Render/Railway provide postgres:// or postgresql://; explicitly target psycopg2
+    # so SQLAlchemy 2.1+ does not try to import psycopg (v3).
     if database_url.startswith("postgres://"):
-        database_url = database_url.replace("postgres://", "postgresql://", 1)
+        database_url = database_url.replace("postgres://", "postgresql+psycopg2://", 1)
+    elif database_url.startswith("postgresql://"):
+        database_url = database_url.replace("postgresql://", "postgresql+psycopg2://", 1)
     app.config["SQLALCHEMY_DATABASE_URI"] = database_url
 
     app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False

@@ -697,3 +697,130 @@ def test_hst_report_shows_purchases_itc_reference(app, db):
     assert "Purchases &amp; Estimated ITCs (Reference)" in html
     assert "$113.00" in html
     assert "$13.00" in html  # 13% HST backed out of $113.00 purchase
+
+
+def test_postgres_url_normalized_to_psycopg2_and_sqlalchemy_capped(monkeypatch):
+    """Railway/Render postgresql:// URLs must target psycopg2 explicitly so SQLAlchemy 2.1+ never fails."""
+    from pathlib import Path
+
+    req_text = (Path(__file__).resolve().parent.parent / "requirements.txt").read_text()
+    assert "SQLAlchemy>=2.0.36,<2.1" in req_text
+
+    # Verify URL rewrite logic directly without opening a real Postgres connection
+    src = (Path(__file__).resolve().parent.parent / "app" / "__init__.py").read_text()
+    assert 'database_url.replace("postgres://", "postgresql+psycopg2://", 1)' in src
+    assert 'database_url.replace("postgresql://", "postgresql+psycopg2://", 1)' in src
+
+
+def test_ui_audit_fixes_forms_route_balances_customers_reports_planner(app, db):
+    """Regression coverage for UI/UX audit fixes across public, dashboard, route, balances, customers, reports, planner."""
+    from datetime import timedelta
+    from app.models import Customer, Invoice, Payment, RouteStop
+    from app.helpers import local_today
+
+    _make_user(db, "boss", "owner")
+    today = local_today()
+
+    c1 = Customer(
+        name="Alpha Candy", address="123 Main St", city="Sudbury",
+        status="active", balance=Decimal("100.00"), tax_exempt=False,
+    )
+    c2 = Customer(
+        name="Exempt Mart", address="456 Pine Rd", city="Timmins",
+        status="active", balance=Decimal("50.00"), tax_exempt=True,
+    )
+    db.session.add_all([c1, c2])
+    db.session.flush()
+
+    # Completed stop on dashboard -> View Summary should link to /route/summary
+    stop = RouteStop(
+        customer_id=c1.id, route_date=today, sequence=1,
+        completed=True, completed_at=datetime.now(timezone.utc),
+    )
+    prev_stop = RouteStop(
+        customer_id=c1.id, route_date=today - timedelta(days=7), sequence=1,
+        completed=True, completed_at=datetime.now(timezone.utc) - timedelta(days=7),
+    )
+    db.session.add_all([stop, prev_stop])
+    db.session.add(Invoice(
+        customer_id=c1.id, amount=Decimal("100.00"),
+        invoice_date=today, status="unpaid",
+    ))
+    db.session.add(Invoice(
+        customer_id=c2.id, amount=Decimal("50.00"),
+        invoice_date=today, status="unpaid",
+    ))
+    db.session.add(Payment(
+        customer_id=c1.id, amount=Decimal("25.00"), amount_sold=Decimal("100.00"),
+        payment_type="cash", payment_date=datetime.now(timezone.utc) - timedelta(days=7),
+        receipt_number="REC-TEST-UI-1", previous_balance=Decimal("0.00"),
+    ))
+    db.session.commit()
+
+    client = app.test_client()
+
+    # 1. Public contact form includes csrf_token
+    pub_html = client.get("/").get_data(as_text=True)
+    assert 'name="csrf_token"' in pub_html
+
+    _login(client, "boss")
+
+    # 2. Dashboard View Summary links to /route/summary when all stops completed
+    dash_html = client.get("/dashboard").get_data(as_text=True)
+    assert 'href="/route/summary"' in dash_html
+    assert "View Summary" in dash_html
+
+    # 3. Mobile bottom nav includes Route Planner and Analytics
+    assert 'href="/planner/"' in dash_html
+    assert 'href="/analytics/"' in dash_html
+
+    # 4. Route stop notes HTMX update + undo preserves last visit & city in maps URL
+    note_resp = client.post(
+        f"/route/stop/{stop.id}/notes",
+        data={"notes": "Ask for Dave at back door"},
+        headers={"HX-Request": "true"},
+    )
+    assert note_resp.status_code == 200
+    assert "Ask for Dave at back door" in note_resp.get_data(as_text=True)
+    assert "show-toast" in note_resp.headers.get("HX-Trigger", "")
+
+    undo_resp = client.post(
+        f"/route/stop/{stop.id}/uncomplete",
+        headers={"HX-Request": "true"},
+    )
+    assert undo_resp.status_code == 200
+    undo_html = undo_resp.get_data(as_text=True)
+    assert "Sudbury" in undo_html  # city included in Google Maps link
+    assert "Visited" in undo_html  # last visit preserved after HTMX undo
+
+    # 5. Balances page has Pay full, sibling record-payment button, and bucket toggle-off
+    bal_html = client.get("/balances/?bucket=0-30").get_data(as_text=True)
+    assert "Pay full" in bal_html
+    assert 'aria-pressed="true"' in bal_html
+
+    # 6. Customers page exposes Sort dropdown
+    cust_html = client.get("/customers/?sort=balance_desc").get_data(as_text=True)
+    assert 'name="sort"' in cust_html
+    assert "Highest Balance" in cust_html
+
+    # 7. Customer profile has Statement PDF quick range links
+    prof_html = client.get(f"/customers/{c1.id}").get_data(as_text=True)
+    assert "Full History" in prof_html
+    assert "Last 30 Days" in prof_html
+    assert "This Year (YTD)" in prof_html
+
+    # 8. Financial, HST, and Tax-Exempt reports link directly to customer profiles
+    start_s = (today - timedelta(days=1)).isoformat()
+    end_s = today.isoformat()
+    fin_html = client.get(f"/reports/financial?start_date={start_s}&end_date={end_s}").get_data(as_text=True)
+    assert f'href="/customers/{c1.id}"' in fin_html
+    tax_html = client.get(f"/reports/tax?start_date={start_s}&end_date={end_s}").get_data(as_text=True)
+    assert f'href="/customers/{c1.id}"' in tax_html
+    assert f'href="/customers/{c2.id}"' in tax_html
+    ex_html = client.get(f"/reports/tax-exempt?start_date={start_s}&end_date={end_s}").get_data(as_text=True)
+    assert f'href="/customers/{c2.id}"' in ex_html
+
+    # 9. Planner exposes Today button and stop notes
+    plan_html = client.get("/planner/").get_data(as_text=True)
+    assert "todayISO" in plan_html
+    assert "Ask for Dave at back door" in plan_html

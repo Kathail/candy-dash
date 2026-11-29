@@ -27,7 +27,13 @@
       <button type="button" @click="prevMonth()" aria-label="Previous month" class="p-2 rounded-lg hover:bg-gray-700 text-muted min-w-[44px] min-h-[44px] flex items-center justify-center btn-press">
         <svg aria-hidden="true" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
       </button>
-      <h2 class="text-base font-bold text-gray-100" x-text="monthYearLabel"></h2>
+      <div class="flex items-center gap-2">
+        <h2 class="text-base font-bold text-gray-100" x-text="monthYearLabel"></h2>
+        <button type="button" x-show="selectedDate !== todayISO" x-cloak @click="selectDate(todayISO)"
+                class="px-2 py-1 text-2xs font-semibold text-indigo-300 bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 rounded-md transition-colors btn-press">
+          Today
+        </button>
+      </div>
       <button type="button" @click="nextMonth()" aria-label="Next month" class="p-2 rounded-lg hover:bg-gray-700 text-muted min-w-[44px] min-h-[44px] flex items-center justify-center btn-press">
         <svg aria-hidden="true" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
       </button>
@@ -215,6 +221,7 @@
             <a :href="'/customers/' + stop.customer_id" class="flex-1 min-w-0 hover:opacity-80 transition">
               <p class="text-sm font-semibold text-gray-100 truncate" x-text="stop.customer_name"></p>
               <p class="text-xs text-gray-500 truncate" x-text="stop.city || 'No city'"></p>
+              <p x-show="stop.notes" x-cloak class="text-2xs text-yellow-400/90 truncate mt-0.5" x-text="'Note: ' + stop.notes"></p>
             </a>
             <template x-if="stop.completed">
               <span class="inline-flex items-center gap-1 px-2 py-0.5 text-2xs font-semibold rounded-full bg-green-500/20 text-green-400">
@@ -245,6 +252,7 @@
 <script>
 function plannerApp() {
   const today = new Date();
+  const todayISO = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
   const selectedISO = '{{ selected_date.isoformat() }}';
   const allCustomers = {{ customers_json|tojson }};
   const csrfToken = () => document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
@@ -262,6 +270,7 @@ function plannerApp() {
   return {
     currentMonth: new Date(selectedISO + 'T00:00:00').getMonth(),
     currentYear: new Date(selectedISO + 'T00:00:00').getFullYear(),
+    todayISO,
     selectedDate: selectedISO,
     customerSearch: '',
     selectedCity: '',
@@ -498,7 +507,7 @@ function plannerApp() {
     async saveOrder() {
       const ids = Array.from(this.$refs.stopList.querySelectorAll('[data-stop-id]')).map(el => parseInt(el.dataset.stopId));
       try {
-        const resp = await fetch('{{ url_for("planner.reorder") }}', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken() }, body: JSON.stringify({ stop_ids: ids }) });
+        const resp = await fetch('{{ url_for("planner.reorder") }}', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken(), 'X-Requested-With': 'XMLHttpRequest' }, body: JSON.stringify({ stop_ids: ids }) });
         if (!resp.ok) throw new Error(resp.status);
       } catch (e) { this.toast('Failed to save order', 'error'); }
       // Update local sequence numbers

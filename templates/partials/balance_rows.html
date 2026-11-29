@@ -4,34 +4,37 @@
   {% set customer = item.customer %}
   {% set bucket = item.bucket %}
   <div class="bg-panel rounded-xl border border-app overflow-hidden animate-fade-in-up stagger-{{ loop.index0 % 8 + 1 }}" x-data="{ showPay: false }">
-    <a href="{{ url_for('customers.profile', id=customer.id) }}"
-       class="flex items-center gap-3 px-4 py-3 hover:bg-gray-700/30 transition-colors btn-press">
-      <div class="flex-1 min-w-0">
-        <p class="text-sm font-semibold text-gray-100 truncate">{{ customer.name }}</p>
-        <p class="text-2xs text-gray-500">{{ customer.city or 'No city' }}</p>
-      </div>
-      <span class="text-sm font-bold text-amber-400 flex-shrink-0">{{ customer.balance | currency }}</span>
-      <span class="px-2 py-0.5 text-2xs font-semibold rounded-full flex-shrink-0
-                   {{ 'bg-green-500/20 text-green-400' if bucket == '0-30'
-                      else 'bg-yellow-500/20 text-yellow-400' if bucket == '31-60'
-                      else 'bg-orange-500/20 text-orange-400' if bucket == '61-90'
-                      else 'bg-red-500/20 text-red-400' }}">{{ bucket }}d</span>
-      <button @click.prevent.stop="showPay = !showPay" aria-label="Record payment"
+    <div class="flex items-center gap-2 pr-3 hover:bg-panel-hover transition-colors">
+      <a href="{{ url_for('customers.profile', id=customer.id) }}"
+         class="flex-1 min-w-0 flex items-center gap-3 pl-4 py-3 btn-press">
+        <div class="flex-1 min-w-0">
+          <p class="text-sm font-semibold text-gray-100 truncate">{{ customer.name }}</p>
+          <p class="text-2xs text-gray-500">{{ customer.city or 'No city' }}</p>
+        </div>
+        <span class="text-sm font-bold text-amber-400 flex-shrink-0">{{ customer.balance | currency }}</span>
+        <span class="px-2 py-0.5 text-2xs font-semibold rounded-full flex-shrink-0
+                     {{ 'bg-green-500/20 text-green-400' if bucket == '0-30'
+                        else 'bg-yellow-500/20 text-yellow-400' if bucket == '31-60'
+                        else 'bg-orange-500/20 text-orange-400' if bucket == '61-90'
+                        else 'bg-red-500/20 text-red-400' }}">{{ bucket }}d</span>
+      </a>
+      <button type="button" @click="showPay = !showPay" aria-label="Record payment for {{ customer.name }}"
               class="p-2 rounded-lg bg-green-600 text-white hover:bg-green-500 transition-colors btn-press flex-shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center">
         <span aria-hidden="true" class="text-sm font-black">$</span>
       </button>
-    </a>
+    </div>
 
     {# Payment form #}
-    <div x-show="showPay" x-transition.duration.200ms x-cloak class="px-4 pb-4 pt-1 border-t border-app">
+    <div x-show="showPay" x-transition.duration.200ms x-cloak class="px-4 pb-4 pt-2 border-t border-app"
+         x-data="{ sold: '', paid: '', bal: {{ (customer.balance or 0)|float }} }">
       <form method="post" action="{{ url_for('customers.record_payment', id=customer.id) }}"
             class="flex flex-col gap-2" x-data="{ submitting: false }" @submit="submitting = true">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <input type="hidden" name="next" value="{{ url_for('balances.index') }}">
+        <input type="hidden" name="next" value="{{ request.full_path.rstrip('?') }}">
         <div class="flex gap-2">
-          <input type="number" name="amount_sold" step="0.01" min="0" inputmode="decimal" placeholder="Sold $"
+          <input type="number" name="amount_sold" step="0.01" min="0" inputmode="decimal" x-model="sold" placeholder="Sold $"
                  class="flex-1 theme-input rounded-xl text-sm min-h-[44px]">
-          <input type="number" name="amount_paid" step="0.01" min="0" inputmode="decimal" placeholder="Paid $"
+          <input type="number" name="amount_paid" step="0.01" min="0" inputmode="decimal" x-model="paid" placeholder="Paid $"
                  class="flex-1 theme-input rounded-xl text-sm min-h-[44px]">
           <select name="payment_type" aria-label="Payment type"
                   class="theme-input rounded-xl text-sm min-h-[44px]">
@@ -43,6 +46,13 @@
             <option value="scholtens">Scholtens</option>
             <option value="other">Other</option>
           </select>
+        </div>
+        <div x-show="((Number(bal) || 0) + (Number(sold) || 0)) > 0" class="flex justify-end">
+          <button type="button"
+                  @click="paid = ((Number(bal) || 0) + (Number(sold) || 0)).toFixed(2)"
+                  class="text-2xs font-semibold text-emerald-400 hover:text-emerald-300 px-2 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/20 transition-colors btn-press">
+            Pay full ($<span x-text="((Number(bal) || 0) + (Number(sold) || 0)).toFixed(2)"></span>)
+          </button>
         </div>
         <input type="text" name="notes" placeholder="Notes (optional)" aria-label="Payment notes"
                class="w-full theme-input rounded-xl text-sm min-h-[44px]">

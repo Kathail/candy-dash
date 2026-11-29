@@ -43,7 +43,7 @@ def index():
     q = request.args.get("q", "").strip()
     status_filter = request.args.get("status", "").strip()
     city_filter = request.args.get("city", "").strip()
-    sort_param = request.args.get("sort", "name")
+    sort_param = request.args.get("sort", "city")
     # Support combined sort values like "balance_desc" or separate sort+dir
     direction = request.args.get("dir", "asc")
     if sort_param.endswith("_desc"):
@@ -76,16 +76,21 @@ def index():
         query = query.filter(Customer.city == city_filter)
 
     # Sorting
-    sort_col = {
-        "name": Customer.name,
-        "balance": Customer.balance,
-        "city": Customer.city,
-    }.get(sort, Customer.name)
-
-    if direction == "desc":
-        sort_col = sort_col.desc()
-
-    query = query.order_by(sort_col)
+    if sort == "city":
+        city_order = func.coalesce(Customer.city, "zzz")
+        if direction == "desc":
+            query = query.order_by(city_order.desc(), Customer.name.asc())
+        else:
+            query = query.order_by(city_order.asc(), Customer.name.asc())
+    else:
+        sort_col = {
+            "name": Customer.name,
+            "balance": Customer.balance,
+        }.get(sort, Customer.name)
+        if direction == "desc":
+            query = query.order_by(sort_col.desc(), Customer.name.asc())
+        else:
+            query = query.order_by(sort_col.asc(), Customer.name.asc())
 
     # Distinct cities for filter dropdown
     cities = (
@@ -97,9 +102,9 @@ def index():
     )
     cities = [c[0] for c in cities]
 
-    # Paginate (30 per page)
+    # Paginate (25 per page)
     page = max(1, request.args.get("page", 1, type=int))
-    per_page = 10
+    per_page = 25
     pagination = query.paginate(page=page, per_page=per_page, error_out=False)
     customers = pagination.items
     customer_ids = [c.id for c in customers]
@@ -143,11 +148,20 @@ def index():
         )
         last_notes = {r.customer_id: r.description for r in rows}
 
-    # Group by city for the default view
+    # Group by city when sorted by city; preserve strict order when sorted by name/balance
     grouped = OrderedDict()
-    for c in customers:
-        city = c.city or "No City"
-        grouped.setdefault(city, []).append(c)
+    if sort == "city":
+        for c in customers:
+            city = c.city or "No City"
+            grouped.setdefault(city, []).append(c)
+    elif customers:
+        label = (
+            "Highest Balance" if (sort == "balance" and direction == "desc")
+            else "Lowest Balance" if sort == "balance"
+            else "Name Z–A" if direction == "desc"
+            else "Name A–Z"
+        )
+        grouped[label] = customers
 
     today = local_today()
     tpl_ctx = dict(
@@ -178,6 +192,7 @@ def profile(id):
     """Customer detail with payment history, activity, and route history."""
     customer = db.get_or_404(Customer, id)
 
+    payments_total_count = Payment.query.filter_by(customer_id=customer.id).count()
     payments = (
         Payment.query
         .options(joinedload(Payment.recorder))
@@ -258,16 +273,21 @@ def profile(id):
         .all()
     )
 
+    today = local_today()
     return render_template(
         "customer_profile.html",
         customer=customer,
         payments=payments,
+        payments_total_count=payments_total_count,
         transactions=transactions,
         activity=activity,
         route_history=route_history,
         invoices=invoices,
         notes=notes,
-        today=local_today(),
+        today=today,
+        stmt_30d=(today - timedelta(days=30)).isoformat(),
+        stmt_90d=(today - timedelta(days=90)).isoformat(),
+        stmt_ytd=date(today.year, 1, 1).isoformat(),
     )
 
 

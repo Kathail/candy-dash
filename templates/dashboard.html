@@ -27,7 +27,7 @@
 
   {# Action buttons #}
   <div class="grid grid-cols-2 gap-3 animate-fade-in-up">
-    <a href="{{ url_for('route.index') if total_stops > 0 else url_for('planner.index') }}"
+    <a href="{{ url_for('route.index') if (total_stops > 0 and completed_stops < total_stops) else (url_for('route.summary') if total_stops > 0 else url_for('planner.index')) }}"
        class="dash-card grad-plan rounded-xl px-4 py-3.5 text-white shadow-lg shadow-violet-900/30 flex items-center justify-center gap-2 font-semibold">
       <svg aria-hidden="true" class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7"/>
@@ -47,7 +47,7 @@
   {# ═══════════════════════════════════════════════════
      QUICK STATS — gracefully degrades when values are 0
      ═══════════════════════════════════════════════════ #}
-  <div class="grid grid-cols-3 gap-3 animate-fade-in-up stagger-1">
+  <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 animate-fade-in-up stagger-1">
 
     <a href="{{ url_for('balances.index') }}" class="dash-card bg-panel rounded-xl border border-app p-4 hover:border-amber-500/40 hover:shadow-lg hover:shadow-amber-900/10">
       <div class="flex items-center justify-between">
@@ -57,10 +57,10 @@
         </span>
       </div>
       {% if total_outstanding and total_outstanding > 0 %}
-      <p class="dash-money text-[34px] font-bold leading-none text-amber-300 mt-2 glow-gold">{{ total_outstanding|currency }}</p>
+      <p class="dash-money text-2xl sm:text-[28px] lg:text-[34px] font-bold leading-none text-amber-300 mt-2 glow-gold truncate">{{ total_outstanding|currency }}</p>
       <p class="text-2xs text-faint mt-1">{{ overdue_count }} account{{ '' if overdue_count == 1 else 's' }} owing</p>
       {% else %}
-      <p class="dash-money text-[34px] font-bold leading-none text-gray-500 mt-2">—</p>
+      <p class="dash-money text-2xl sm:text-[28px] lg:text-[34px] font-bold leading-none text-gray-500 mt-2">—</p>
       <p class="text-2xs text-faint mt-1">all caught up</p>
       {% endif %}
     </a>
@@ -76,12 +76,12 @@
         </span>
       </div>
       {% if total_stops and total_stops > 0 %}
-      <p class="dash-money text-[34px] font-bold leading-none text-gray-100 mt-2">{{ total_stops }}</p>
+      <p class="dash-money text-2xl sm:text-[28px] lg:text-[34px] font-bold leading-none text-gray-100 mt-2">{{ total_stops }}</p>
       <p class="text-2xs text-faint mt-1">
         <span class="{{ 'text-emerald-400' if pct == 100 else 'text-indigo-400' }}">{{ completed_stops }} done</span> · {{ pct }}%
       </p>
       {% else %}
-      <p class="dash-money text-[34px] font-bold leading-none text-gray-500 mt-2">—</p>
+      <p class="dash-money text-2xl sm:text-[28px] lg:text-[34px] font-bold leading-none text-gray-500 mt-2">—</p>
       <p class="text-2xs text-faint mt-1">no route today</p>
       {% endif %}
     </a>
@@ -96,10 +96,10 @@
         </span>
       </div>
       {% if collection_count and collection_count > 0 %}
-      <p class="dash-money text-[34px] font-bold leading-none text-emerald-300 mt-2">{{ avg_collection|currency }}</p>
+      <p class="dash-money text-2xl sm:text-[28px] lg:text-[34px] font-bold leading-none text-emerald-300 mt-2 truncate">{{ avg_collection|currency }}</p>
       <p class="text-2xs text-faint mt-1">across {{ collection_count }} payment{{ '' if collection_count == 1 else 's' }}</p>
       {% else %}
-      <p class="dash-money text-[34px] font-bold leading-none text-gray-500 mt-2">—</p>
+      <p class="dash-money text-2xl sm:text-[28px] lg:text-[34px] font-bold leading-none text-gray-500 mt-2">—</p>
       <p class="text-2xs text-faint mt-1">no payments yet</p>
       {% endif %}
     </a>
@@ -201,21 +201,21 @@
         {% else %}
         <span class="text-2xs font-bold uppercase tracking-wider px-2 py-1 rounded ring-1 bg-rose-500/20 text-rose-200 ring-rose-500/50">First Visit</span>
         {% endif %}
-        <form method="post" action="{{ url_for('planner.add_stop') }}" x-data="{ added: false }"
-              @submit.prevent="fetch($el.action, { method: 'POST', body: new FormData($el), headers: { 'X-Requested-With': 'XMLHttpRequest' } }).then(r => { if (r.ok) { added = true; setTimeout(() => added = false, 2000) } })">
+        <form method="post" action="{{ url_for('planner.add_stop') }}" x-data="{ state: 'idle' }"
+              @submit.prevent="if (state !== 'idle') return; state = 'saving'; fetch($el.action, { method: 'POST', body: new FormData($el), headers: { 'X-Requested-With': 'XMLHttpRequest' } }).then(r => { if (r.ok) { state = 'added'; document.dispatchEvent(new CustomEvent('show-toast', { detail: { message: 'Added to today\'s route', category: 'success' } })); } else if (r.status === 409) { state = 'added'; document.dispatchEvent(new CustomEvent('show-toast', { detail: { message: 'Already on today\'s route', category: 'info' } })); } else { state = 'idle'; document.dispatchEvent(new CustomEvent('show-toast', { detail: { message: 'Could not add stop', category: 'error' } })); } }).catch(() => { state = 'idle'; document.dispatchEvent(new CustomEvent('show-toast', { detail: { message: 'Network error', category: 'error' } })); })">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <input type="hidden" name="customer_id" value="{{ store.id }}">
           <input type="hidden" name="route_date" value="{{ today.isoformat() }}">
-          <button type="submit" aria-label="Add to today's route" title="Add to today's route"
+          <button type="submit" :disabled="state !== 'idle'" aria-label="Add to today's route" title="Add to today's route"
                   class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-indigo-500/40 text-indigo-300 hover:bg-indigo-500/15 transition-colors min-h-[32px]"
-                  :class="added && 'border-emerald-500/40 text-emerald-300 bg-emerald-500/15'">
-            <svg aria-hidden="true" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" x-show="!added">
+                  :class="state === 'added' && 'border-emerald-500/40 text-emerald-300 bg-emerald-500/15'">
+            <svg aria-hidden="true" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" x-show="state !== 'added'">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4v16m8-8H4"/>
             </svg>
-            <svg aria-hidden="true" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" x-show="added" x-cloak>
+            <svg aria-hidden="true" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" x-show="state === 'added'" x-cloak>
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/>
             </svg>
-            <span x-text="added ? 'Added' : 'Add to Route'"></span>
+            <span x-text="state === 'added' ? 'On Route' : (state === 'saving' ? 'Adding...' : 'Add to Route')"></span>
           </button>
         </form>
       </div>

@@ -512,6 +512,7 @@ textarea.theme-input::placeholder {
     form:not(.no-print-hide),
     a[href*="format=csv"],
     a[href*="format=xlsx"],
+    a[href*="format=pdf"],
     input[type="date"],
     input[type="search"],
     [x-data="globalSearch()"],

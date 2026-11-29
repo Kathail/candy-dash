@@ -287,6 +287,27 @@ def complete_stop(id):
     return redirect(url_for("route.index", date=stop.route_date.isoformat()))
 
 
+def _stop_context(stop):
+    """Fetch last completed visit date and last payment for a single stop's customer."""
+    cid = stop.customer_id
+    last_visit = (
+        db.session.query(func.max(RouteStop.route_date))
+        .filter(
+            RouteStop.customer_id == cid,
+            RouteStop.completed.is_(True),
+            RouteStop.route_date < stop.route_date,
+        )
+        .scalar()
+    )
+    last_payment = (
+        Payment.query
+        .filter(Payment.customer_id == cid)
+        .order_by(Payment.payment_date.desc())
+        .first()
+    )
+    return {"last_visit": last_visit, "last_payment": last_payment}
+
+
 @bp.route("/stop/<int:id>/uncomplete", methods=["POST"])
 @login_required
 @staff_required
@@ -299,7 +320,11 @@ def uncomplete_stop(id):
     db.session.commit()
 
     if request.headers.get("HX-Request"):
-        response = make_response(render_template("partials/stop_card.html", stop=stop))
+        response = make_response(render_template(
+            "partials/stop_card.html",
+            stop=stop,
+            **_stop_context(stop),
+        ))
         response.headers["HX-Trigger"] = "stopCompleted"
         return response
 
@@ -319,6 +344,20 @@ def update_stop_notes(id):
     stop = db.get_or_404(RouteStop, id)
     stop.notes = request.form.get("notes", "").strip()
     db.session.commit()
+
+    if request.headers.get("HX-Request"):
+        response = make_response(render_template(
+            "partials/stop_card.html",
+            stop=stop,
+            **_stop_context(stop),
+        ))
+        response.headers["HX-Trigger"] = json.dumps({
+            "show-toast": {"message": "Stop note saved.", "category": "success"}
+        })
+        return response
+
+    if request.headers.get("X-Requested-With") in ("XMLHttpRequest", "fetch"):
+        return jsonify({"ok": True, "notes": stop.notes})
 
     flash("Stop notes updated.", "success")
     return redirect(url_for("route.index", date=stop.route_date.isoformat()))
