@@ -60,19 +60,48 @@ _backup_group = AppGroup("backup", help="Database backup utilities.")
 @click.option("--no-email", is_flag=True, help="Build the zip but skip the email send.")
 @click.option("--out", type=click.Path(), help="Also write the zip to this path.")
 def backup_now(no_email: bool, out: str | None) -> None:
-    """Generate a backup zip and email it."""
-    from app.backup import email_backup, make_backup
+    """Generate a verified backup zip and email it."""
+    from app.backup import BackupError, email_backup, make_backup, verify_backup
 
     zip_bytes = make_backup()
+    try:
+        info = verify_backup(zip_bytes)
+    except BackupError as exc:
+        raise click.ClickException(f"Generated backup failed verification: {exc}")
+
     if out:
         Path(out).write_bytes(zip_bytes)
-        click.echo(f"Wrote {out} ({len(zip_bytes):,} bytes)")
+        click.echo(f"Wrote {out} ({len(zip_bytes):,} bytes, {info['rows']:,} rows across {info['tables']} tables)")
     if no_email:
         if not out:
-            click.echo(f"Generated {len(zip_bytes):,} bytes (not emailed; use --out to save)")
+            click.echo(
+                f"Generated & verified {len(zip_bytes):,} bytes "
+                f"({info['rows']:,} rows across {info['tables']} tables; not emailed)"
+            )
         return
     msg_id = email_backup(zip_bytes)
-    click.echo(f"Backup emailed. Resend id: {msg_id}")
+    click.echo(
+        f"Verified ({info['rows']:,} rows / {info['tables']} tables) and emailed backup. "
+        f"Resend id: {msg_id}"
+    )
+
+
+@_backup_group.command("verify")
+@click.argument("path", type=click.Path(exists=True, dir_okay=False))
+def backup_verify(path: str) -> None:
+    """Verify a backup zip archive without touching the database."""
+    from app.backup import BackupError, verify_backup
+
+    zip_bytes = Path(path).read_bytes()
+    try:
+        info = verify_backup(zip_bytes)
+    except BackupError as exc:
+        raise click.ClickException(str(exc))
+
+    click.echo(
+        f"Backup OK: {info['rows']:,} rows across {info['tables']} tables "
+        f"(schema {info['alembic_version']}, created {info['created_at']})"
+    )
 
 
 @_backup_group.command("restore")

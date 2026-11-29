@@ -14,7 +14,7 @@
 {% endblock %}
 
 {% block content %}
-<div class="max-w-6xl space-y-6" x-data>
+<div class="max-w-6xl space-y-6" x-data="{ emailModal: false, emailMode: 'statement', emailAction: '', emailTitle: '' }">
 
   <!-- Breadcrumb -->
   <nav class="flex items-center gap-1.5 text-sm" aria-label="Breadcrumb">
@@ -161,6 +161,14 @@
                class="block px-3 py-2 text-xs text-gray-200 hover:bg-panel-hover transition-colors">Last 90 Days</a>
             <a href="{{ url_for('customers.statement_pdf', id=customer.id, start_date=stmt_ytd, end_date=today.isoformat()) }}" target="_blank" rel="noopener noreferrer" @click="open = false"
                class="block px-3 py-2 text-xs text-gray-200 hover:bg-panel-hover transition-colors">This Year (YTD)</a>
+            {% endif %}
+            {% if current_user.can_write %}
+            <div class="border-t border-app my-1"></div>
+            <button type="button"
+                    @click="open = false; emailMode = 'statement'; emailAction = '{{ url_for('customers.email_statement', id=customer.id) }}'; emailTitle = 'Email Account Statement'; emailModal = true"
+                    class="w-full text-left px-3 py-2 text-xs font-medium text-indigo-400 hover:bg-panel-hover transition-colors">
+              Email Statement&hellip;
+            </button>
             {% endif %}
           </div>
         </div>
@@ -423,12 +431,22 @@
             <p class="text-2xs text-gray-500 mt-0.5">Balance: <span class="{{ 'text-amber-400' if txn.balance_after > 0 else 'text-green-400' }}">{{ txn.balance_after|currency }}</span>{% if payment.notes %} &middot; {{ payment.notes }}{% endif %}</p>
           </div>
           <div class="flex items-center gap-1.5 flex-shrink-0">
-            <a href="{{ url_for('customers.payment_receipt_pdf', id=customer.id, payment_id=payment.id) }}" target="_blank"
+            <a href="{{ url_for('customers.payment_receipt_pdf', id=customer.id, payment_id=payment.id) }}" target="_blank" rel="noopener noreferrer"
                class="p-2 text-indigo-400/70 hover:text-indigo-300 hover:bg-indigo-500/10 rounded-lg transition-colors btn-press" title="Receipt PDF">
               <svg class="w-4 h-4" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/>
               </svg>
             </a>
+            {% if current_user.can_write %}
+            <button type="button"
+                    @click="emailMode = 'receipt'; emailAction = '{{ url_for('customers.email_receipt', id=customer.id, payment_id=payment.id) }}'; emailTitle = 'Email Receipt #{{ payment.receipt_number }}'; emailModal = true"
+                    class="p-2 text-emerald-400/70 hover:text-emerald-300 hover:bg-emerald-500/10 rounded-lg transition-colors btn-press"
+                    aria-label="Email receipt" title="Email Receipt">
+              <svg class="w-4 h-4" aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/>
+              </svg>
+            </button>
+            {% endif %}
             {% if current_user.is_admin or current_user.role == 'owner' %}
             <button type="button" @click="editing = !editing"
                     class="p-2 text-gray-600 hover:text-indigo-400 hover:bg-indigo-500/10 rounded-lg transition-colors btn-press"
@@ -713,6 +731,52 @@
     </div>
 
   </div>
+
+  {% if current_user.can_write %}
+  <!-- Email Statement / Receipt Modal -->
+  <div x-show="emailModal" x-cloak @keydown.escape.window="emailModal = false"
+       role="dialog" aria-modal="true" :aria-label="emailTitle"
+       class="fixed inset-0 z-[70] flex items-center justify-center p-4">
+    <div x-show="emailModal" @click="emailModal = false" aria-hidden="true"
+         x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100"
+         x-transition:leave="transition ease-in duration-100" x-transition:leave-start="opacity-100" x-transition:leave-end="opacity-0"
+         class="absolute inset-0 bg-black/60"></div>
+    <div x-show="emailModal"
+         x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0 scale-95" x-transition:enter-end="opacity-100 scale-100"
+         x-transition:leave="transition ease-in duration-100" x-transition:leave-start="opacity-100 scale-100" x-transition:leave-end="opacity-0 scale-95"
+         class="relative theme-card rounded-xl shadow-2xl w-full max-w-md p-5">
+      <h2 class="text-base font-bold text-gray-100 mb-1" x-text="emailTitle"></h2>
+      <p class="text-xs text-gray-500 mb-4">Attaches the branded PDF and sends directly via Northern Sweet Supply email.</p>
+      <form method="POST" :action="emailAction" class="space-y-4" x-data="{ sending: false }" @submit="sending = true">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div>
+          <label for="email-pdf-to" class="block text-xs font-medium text-muted mb-1">Recipient Email *</label>
+          <input type="email" id="email-pdf-to" name="email" required inputmode="email"
+                 placeholder="owner@store.com"
+                 class="w-full theme-input rounded-lg text-sm min-h-[44px]">
+        </div>
+        <div x-show="emailMode === 'statement'">
+          <label for="email-stmt-range" class="block text-xs font-medium text-muted mb-1">Statement Period</label>
+          <select id="email-stmt-range" name="range" class="w-full theme-input rounded-lg text-sm min-h-[44px]">
+            <option value="all">Full History</option>
+            <option value="30d">Last 30 Days</option>
+            <option value="90d">Last 90 Days</option>
+            <option value="ytd">This Year (YTD)</option>
+          </select>
+        </div>
+        <div class="flex gap-2 pt-1">
+          <button type="button" @click="emailModal = false"
+                  class="flex-1 theme-btn-secondary rounded-lg min-h-[44px] text-sm font-medium btn-press">Cancel</button>
+          <button type="submit" :disabled="sending"
+                  class="flex-1 theme-btn-primary rounded-lg min-h-[44px] text-sm font-semibold btn-press disabled:opacity-50">
+            <span x-show="!sending">Send PDF</span>
+            <span x-show="sending">Sending...</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+  {% endif %}
 
 </div>
 {% endblock %}

@@ -82,6 +82,37 @@
   </div>
   {% endif %}
 
+  {# ── Route Quick Actions (Multi-stop Maps + Carry Over) ── #}
+  {% set remaining_count = total_count - completed_count %}
+  {% if remaining_count > 0 and (maps_legs or current_user.can_write) %}
+  <div class="flex flex-wrap items-center gap-2 animate-fade-in-up stagger-1">
+    {% for leg in maps_legs %}
+    <a href="{{ leg.url }}" target="_blank" rel="noopener noreferrer"
+       class="inline-flex items-center gap-1.5 px-3 py-2 bg-panel border border-app hover:border-indigo-500/40 text-indigo-300 text-xs font-semibold rounded-xl transition-colors min-h-[44px] btn-press">
+      <svg aria-hidden="true" class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l4.553 2.276A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7"/>
+      </svg>
+      {{ leg.label }}
+    </a>
+    {% endfor %}
+    {% if current_user.can_write %}
+    <form method="POST" action="{{ url_for('route.carry_over_stops') }}" class="ml-auto"
+          onsubmit="return confirm('Move all {{ remaining_count }} remaining stop{{ '' if remaining_count == 1 else 's' }} to {{ next_date|dateformat('%b %d') }}?')">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="from_date" value="{{ route_date.isoformat() }}">
+      <input type="hidden" name="to_date" value="{{ next_date.isoformat() }}">
+      <button type="submit"
+              class="inline-flex items-center gap-1.5 px-3 py-2 bg-panel border border-app hover:border-amber-500/40 text-muted hover:text-amber-300 text-xs font-medium rounded-xl transition-colors min-h-[44px] btn-press">
+        <svg aria-hidden="true" class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 7l5 5m0 0l-5 5m5-5H6"/>
+        </svg>
+        Move {{ remaining_count }} to {{ next_date|dateformat('%b %d') }}
+      </button>
+    </form>
+    {% endif %}
+  </div>
+  {% endif %}
+
   {# ── Stop Cards ── #}
   {% if stops %}
     {% set ns = namespace(current_city='', first_incomplete=true) %}

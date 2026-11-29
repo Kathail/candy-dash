@@ -385,6 +385,7 @@ def import_csv():
 @admin_required
 def backups():
     """Backup download page."""
+    import os
     today = local_today()
     customer_count = Customer.query.count()
     customers_with_balance = Customer.query.filter(
@@ -392,6 +393,11 @@ def backups():
     ).count()
     payment_count = Payment.query.count()
     stop_count = RouteStop.query.count()
+    email_backup_configured = bool(
+        os.environ.get("RESEND_API_KEY")
+        and os.environ.get("RESEND_FROM")
+        and os.environ.get("BACKUP_EMAIL_TO")
+    )
     return render_template(
         "admin/backups.html",
         today=today,
@@ -399,6 +405,8 @@ def backups():
         customers_with_balance=customers_with_balance,
         payment_count=payment_count,
         stop_count=stop_count,
+        email_backup_configured=email_backup_configured,
+        backup_email_to=os.environ.get("BACKUP_EMAIL_TO", ""),
     )
 
 
@@ -419,10 +427,11 @@ def backup_full_archive():
 @bp.route("/backups/email-now", methods=["POST"])
 @admin_required
 def backup_email_now():
-    """Generate a backup and email it immediately."""
-    from app.backup import email_backup, make_backup, BackupError
+    """Generate a verified backup and email it immediately."""
+    from app.backup import email_backup, make_backup, verify_backup, BackupError
     try:
         zip_bytes = make_backup()
+        info = verify_backup(zip_bytes)
         msg_id = email_backup(zip_bytes)
     except BackupError as exc:
         flash(f"Email failed: {exc}", "error")
@@ -430,7 +439,7 @@ def backup_email_now():
     except Exception as exc:
         flash(f"Email failed: {exc}", "error")
         return redirect(url_for("admin.backups"))
-    flash(f"Backup emailed (Resend id: {msg_id}).", "success")
+    flash(f"Verified ({info['rows']:,} rows) and emailed backup (Resend id: {msg_id}).", "success")
     return redirect(url_for("admin.backups"))
 
 

@@ -19,7 +19,7 @@
     <style>[x-cloak] { display: none !important; }</style>
 
     <!-- App JS must load before Alpine so alpine:init listener is registered first -->
-    <script defer src="{{ url_for('static', filename='js/app.js') }}?v=12"></script>
+    <script defer src="{{ url_for('static', filename='js/app.js') }}?v=13"></script>
     <!-- Vendor JS -->
     <script defer src="{{ url_for('static', filename='vendor/alpine.min.js') }}?v=3"></script>
     <script defer src="{{ url_for('static', filename='vendor/htmx.min.js') }}?v=2"></script>
@@ -243,6 +243,12 @@
                         <button @click="dismiss(toast.id)" class="shrink-0 p-1 hover:opacity-70" aria-label="Dismiss notification">&times;</button>
                     </div>
                 </template>
+            </div>
+
+            {# Offline banner (dead-zone resilience for rural routes) #}
+            <div id="offline-banner" role="status" aria-live="polite"
+                 class="hidden bg-amber-600/95 text-white text-xs font-medium px-4 py-2 text-center border-b border-amber-500/40 no-print">
+                No cell signal &mdash; viewing cached view. Wait for signal before submitting payments or stops.
             </div>
 
             {# Page content — pb-20 on mobile for bottom nav clearance #}

@@ -203,6 +203,26 @@ def _preflight(zip_bytes: bytes) -> tuple[zipfile.ZipFile, dict]:
     return zf, manifest
 
 
+def verify_backup(zip_bytes: bytes) -> dict:
+    """Validate backup archive integrity and JSON readability without mutating the DB."""
+    zf, manifest = _preflight(zip_bytes)
+    total_rows = 0
+    with zf:
+        for entry in manifest.get("tables", []):
+            name = entry["name"]
+            raw = zf.read(f"tables/{name}.json")
+            rows = json.loads(raw)
+            if not isinstance(rows, list):
+                raise BackupError(f"tables/{name}.json must be a JSON array")
+            total_rows += len(rows)
+    return {
+        "tables": len(manifest.get("tables", [])),
+        "rows": total_rows,
+        "alembic_version": manifest.get("alembic_version"),
+        "created_at": manifest.get("created_at"),
+    }
+
+
 def restore_backup(zip_bytes: bytes) -> dict:
     """Validate and restore a backup atomically. Returns a summary dict."""
     from app import db

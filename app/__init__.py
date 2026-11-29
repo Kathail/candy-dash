@@ -192,6 +192,15 @@ def create_app():
         except Exception:
             return jsonify({"status": "error", "db": "unavailable"}), 503
 
+    # Root-scoped service worker for offline route resilience
+    @app.route("/sw.js")
+    def service_worker():
+        from flask import send_from_directory
+        resp = send_from_directory(app.static_folder, "sw.js", mimetype="application/javascript")
+        resp.headers["Cache-Control"] = "no-cache"
+        resp.headers["Service-Worker-Allowed"] = "/"
+        return resp
+
     # Security headers
     @app.after_request
     def set_security_headers(response):

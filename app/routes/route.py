@@ -5,6 +5,7 @@ import json
 import zipfile
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from urllib.parse import quote
 
 from flask import (
     Blueprint, render_template, request, redirect, url_for, flash, send_file, jsonify,
@@ -25,6 +26,56 @@ from app.recompute import recompute_customer
 import logging
 
 bp = Blueprint("route", __name__, url_prefix="/route")
+
+
+PAYMENT_TYPE_LABELS = {
+    "cash": "Cash",
+    "cheque": "Cheque",
+    "etransfer": "E-Transfer",
+    "debit": "Debit",
+    "credit": "Credit",
+    "scholtens": "Scholtens",
+    "other": "Other",
+}
+
+
+def _build_maps_legs(stops):
+    """Build Google Maps multi-stop navigation URLs for remaining uncompleted stops.
+
+    Google Maps supports up to 9 intermediate waypoints + 1 destination (10 stops per leg).
+    """
+    addrs = []
+    for s in stops:
+        if s.completed or not s.customer or not s.customer.address:
+            continue
+        addr = s.customer.address.strip()
+        if s.customer.city:
+            addr = f"{addr}, {s.customer.city.strip()}"
+        if addr:
+            addrs.append(addr)
+
+    if not addrs:
+        return []
+
+    chunk_size = 10
+    legs = []
+    for i in range(0, len(addrs), chunk_size):
+        chunk = addrs[i:i + chunk_size]
+        dest = quote(chunk[-1], safe="")
+        if len(chunk) == 1:
+            url = f"https://www.google.com/maps/dir/?api=1&destination={dest}"
+        else:
+            waypoints = "|".join(quote(a, safe="") for a in chunk[:-1])
+            url = f"https://www.google.com/maps/dir/?api=1&destination={dest}&waypoints={waypoints}"
+        start_num = i + 1
+        end_num = i + len(chunk)
+        label = (
+            f"Open Route in Maps ({len(chunk)} stop{'s' if len(chunk) != 1 else ''})"
+            if len(addrs) <= chunk_size
+            else f"Maps Leg {len(legs) + 1} (Stops {start_num}–{end_num})"
+        )
+        legs.append({"label": label, "url": url, "count": len(chunk)})
+    return legs
 
 
 @bp.route("/")
@@ -120,6 +171,7 @@ def index():
     prev_date = route_date - timedelta(days=1)
     next_date = route_date + timedelta(days=1)
     is_today = route_date == today
+    maps_legs = _build_maps_legs(stops)
 
     return render_template(
         "route.html",
@@ -133,6 +185,7 @@ def index():
         prev_date=prev_date,
         next_date=next_date,
         is_today=is_today,
+        maps_legs=maps_legs,
     )
 
 
@@ -392,12 +445,39 @@ def summary():
     payment_stats = db.session.query(
         func.count(Payment.id),
         func.coalesce(func.sum(Payment.amount), Decimal("0")),
+        func.coalesce(func.sum(Payment.amount_sold), Decimal("0")),
     ).filter(
         Payment.payment_date >= day_start,
         Payment.payment_date <= day_end,
     ).first()
     payment_count = payment_stats[0]
     payment_sum = payment_stats[1] or Decimal("0")
+    sales_sum = payment_stats[2] or Decimal("0")
+
+    breakdown_rows = (
+        db.session.query(
+            Payment.payment_type,
+            func.count(Payment.id).label("cnt"),
+            func.coalesce(func.sum(Payment.amount), Decimal("0")).label("total"),
+        )
+        .filter(
+            Payment.payment_date >= day_start,
+            Payment.payment_date <= day_end,
+            Payment.amount > 0,
+        )
+        .group_by(Payment.payment_type)
+        .order_by(func.sum(Payment.amount).desc())
+        .all()
+    )
+    payment_breakdown = [
+        {
+            "type": (r.payment_type or "cash"),
+            "label": PAYMENT_TYPE_LABELS.get(r.payment_type or "cash", (r.payment_type or "cash").capitalize()),
+            "count": r.cnt,
+            "amount": r.total or Decimal("0"),
+        }
+        for r in breakdown_rows
+    ]
 
     stops = (
         RouteStop.query
@@ -427,10 +507,94 @@ def summary():
         stops=stops,
         payment_count=payment_count,
         payment_sum=payment_sum,
+        sales_sum=sales_sum,
+        payment_breakdown=payment_breakdown,
         next_date=next_date,
         next_day_stops=next_day_stops,
         next_day_stops_list=next_day_stops_list,
     )
+
+
+# ---------------------------------------------------------------------------
+# Carry over uncompleted stops
+# ---------------------------------------------------------------------------
+
+@bp.route("/carry-over", methods=["POST"])
+@login_required
+@staff_required
+def carry_over_stops():
+    """Move remaining uncompleted stops from one date to the next (or target) date."""
+    from_str = request.form.get("from_date", "").strip()
+    to_str = request.form.get("to_date", "").strip()
+    try:
+        from_date = date.fromisoformat(from_str) if from_str else local_today()
+    except ValueError:
+        flash("Invalid source date.", "error")
+        return redirect(url_for("route.index"))
+
+    try:
+        to_date = date.fromisoformat(to_str) if to_str else (from_date + timedelta(days=1))
+    except ValueError:
+        flash("Invalid target date.", "error")
+        return redirect(url_for("route.index", date=from_date.isoformat()))
+
+    if to_date == from_date:
+        flash("Target date must be different from the current date.", "warning")
+        return redirect(url_for("route.index", date=from_date.isoformat()))
+
+    remaining = (
+        RouteStop.query
+        .filter(RouteStop.route_date == from_date, RouteStop.completed.is_(False))
+        .order_by(RouteStop.sequence)
+        .all()
+    )
+    if not remaining:
+        flash("No uncompleted stops left to move.", "info")
+        return redirect(url_for("route.index", date=from_date.isoformat()))
+
+    existing_target_cids = {
+        row[0]
+        for row in db.session.query(RouteStop.customer_id)
+        .filter(RouteStop.route_date == to_date)
+        .all()
+    }
+    max_seq = (
+        db.session.query(func.max(RouteStop.sequence))
+        .filter(RouteStop.route_date == to_date)
+        .scalar()
+    ) or 0
+
+    moved = 0
+    skipped = 0
+    for stop in remaining:
+        if stop.customer_id in existing_target_cids:
+            skipped += 1
+            continue
+        max_seq += 1
+        stop.route_date = to_date
+        stop.sequence = max_seq
+        existing_target_cids.add(stop.customer_id)
+        moved += 1
+
+    if moved:
+        audit(
+            "route_carry_over",
+            f"Moved {moved} uncompleted stop(s) from {from_date.isoformat()} to {to_date.isoformat()}",
+        )
+        db.session.commit()
+
+    if moved and skipped:
+        flash(
+            f"Moved {moved} stop{'s' if moved != 1 else ''} to {to_date.strftime('%b %d')} "
+            f"({skipped} already scheduled there).",
+            "success",
+        )
+    elif moved:
+        flash(f"Moved {moved} stop{'s' if moved != 1 else ''} to {to_date.strftime('%b %d')}.", "success")
+    else:
+        flash(f"All remaining stops are already scheduled on {to_date.strftime('%b %d')}.", "info")
+
+    return redirect(url_for("route.index", date=to_date.isoformat()))
 
 
 # ---------------------------------------------------------------------------

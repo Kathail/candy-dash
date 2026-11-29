@@ -824,3 +824,166 @@ def test_ui_audit_fixes_forms_route_balances_customers_reports_planner(app, db):
     plan_html = client.get("/planner/").get_data(as_text=True)
     assert "todayISO" in plan_html
     assert "Ask for Dave at back door" in plan_html
+
+
+def test_route_maps_legs_carry_over_and_summary_breakdown(app, db):
+    """Multi-stop Google Maps legs, carry-over of uncompleted stops, and payment-type breakdown on summary."""
+    from datetime import timedelta
+    from app.models import Customer, Payment, RouteStop
+    from app.helpers import local_today
+    from app.routes.route import _build_maps_legs
+
+    _make_user(db, "boss", "owner")
+    today = local_today()
+    tomorrow = today + timedelta(days=1)
+
+    c_done = Customer(name="Done Store", address="10 King St", city="Sudbury", status="active")
+    c_open1 = Customer(name="Open One", address="20 Queen St", city="Sudbury", status="active")
+    c_open2 = Customer(name="Open Two", address="30 Elm St", city="Espanola", status="active")
+    c_dup = Customer(name="Already Tomorrow", address="40 Pine St", city="Sudbury", status="active")
+    db.session.add_all([c_done, c_open1, c_open2, c_dup])
+    db.session.flush()
+
+    s_done = RouteStop(customer_id=c_done.id, route_date=today, sequence=1, completed=True)
+    s_open1 = RouteStop(customer_id=c_open1.id, route_date=today, sequence=2, completed=False, notes="Back door")
+    s_open2 = RouteStop(customer_id=c_open2.id, route_date=today, sequence=3, completed=False)
+    s_dup_today = RouteStop(customer_id=c_dup.id, route_date=today, sequence=4, completed=False)
+    s_dup_tmrw = RouteStop(customer_id=c_dup.id, route_date=tomorrow, sequence=1, completed=False)
+    db.session.add_all([s_done, s_open1, s_open2, s_dup_today, s_dup_tmrw])
+
+    now = datetime.now(timezone.utc)
+    db.session.add_all([
+        Payment(customer_id=c_done.id, amount=Decimal("120.00"), amount_sold=Decimal("150.00"),
+                payment_type="cash", payment_date=now, receipt_number="REC-SUM-1", previous_balance=Decimal("0")),
+        Payment(customer_id=c_open1.id, amount=Decimal("80.00"), amount_sold=Decimal("0.00"),
+                payment_type="cheque", payment_date=now, receipt_number="REC-SUM-2", previous_balance=Decimal("80")),
+    ])
+    db.session.commit()
+
+    # Unit check: chunking >10 stops into multiple legs
+    class _FakeCust:
+        def __init__(self, i):
+            self.address = f"{i} Main St"
+            self.city = "Sudbury"
+    class _FakeStop:
+        def __init__(self, i):
+            self.completed = False
+            self.customer = _FakeCust(i)
+    legs_12 = _build_maps_legs([_FakeStop(i) for i in range(1, 13)])
+    assert len(legs_12) == 2
+    assert legs_12[0]["count"] == 10
+    assert legs_12[1]["count"] == 2
+    assert "waypoints=" in legs_12[0]["url"]
+
+    client = app.test_client()
+    _login(client, "boss")
+
+    # Route page shows Multi-Stop Maps link and Move to Tomorrow action
+    route_html = client.get("/route/").get_data(as_text=True)
+    assert "Open Route in Maps (3 stops)" in route_html
+    assert "https://www.google.com/maps/dir/?api=1" in route_html
+
+    # Summary page shows Sold KPI and Deposit & Payment Breakdown by type
+    sum_html = client.get("/route/summary").get_data(as_text=True)
+    assert "Deposit &amp; Payment Breakdown" in sum_html
+    assert "$150.00" in sum_html  # Sold
+    assert "$120.00" in sum_html  # Cash
+    assert "$80.00" in sum_html   # Cheque
+    assert "Cash" in sum_html and "Cheque" in sum_html
+
+    # Carry-over moves c_open1 & c_open2 to tomorrow (preserving notes), skips duplicate c_dup, leaves s_done
+    resp = client.post(
+        "/route/carry-over",
+        data={"from_date": today.isoformat(), "to_date": tomorrow.isoformat()},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 302
+    assert tomorrow.isoformat() in resp.location
+
+    db.session.expire_all()
+    assert db.session.get(RouteStop, s_done.id).route_date == today
+    moved_open1 = db.session.get(RouteStop, s_open1.id)
+    assert moved_open1.route_date == tomorrow
+    assert moved_open1.notes == "Back door"
+    assert db.session.get(RouteStop, s_open2.id).route_date == tomorrow
+    # Duplicate stop safely left untouched (zero deletes)
+    assert db.session.get(RouteStop, s_dup_today.id).route_date == today
+    assert db.session.get(RouteStop, s_dup_tmrw.id).route_date == tomorrow
+
+
+def test_email_statement_and_receipt_backup_verify_and_sw(app, db, monkeypatch):
+    """Email statement/receipt PDFs via Resend, backup verify integrity check, and /sw.js + offline banner."""
+    from pathlib import Path
+    from app.models import ActivityLog, Customer, Invoice, Payment
+    from app.helpers import local_today
+    from app.backup import make_backup, verify_backup
+
+    _make_user(db, "boss", "owner")
+    c = Customer(name="Northern Mart", address="100 Elm St", city="Sudbury",
+                 status="active", balance=Decimal("50.00"))
+    db.session.add(c)
+    db.session.flush()
+    db.session.add(Invoice(customer_id=c.id, amount=Decimal("100.00"),
+                           invoice_date=local_today(), status="unpaid"))
+    p = Payment(
+        customer_id=c.id, amount=Decimal("50.00"), amount_sold=Decimal("100.00"),
+        payment_type="cash", payment_date=datetime.now(timezone.utc),
+        receipt_number="REC-MAIL-1", previous_balance=Decimal("0.00"),
+    )
+    db.session.add(p)
+    db.session.commit()
+
+    sent = []
+
+    def fake_send_email(*, to, subject, html, text=None, attachments=None):
+        sent.append({"to": to, "subject": subject, "attachments": attachments})
+        return "re_test_123"
+
+    monkeypatch.setattr("app.mail.send_email", fake_send_email)
+
+    client = app.test_client()
+    _login(client, "boss")
+
+    # Invalid email rejected cleanly
+    bad = client.post(f"/customers/{c.id}/email-statement", data={"email": "not-an-email"})
+    assert bad.status_code == 302
+    assert len(sent) == 0
+
+    # Valid email statement sends real PDF attachment and logs activity
+    ok_stmt = client.post(
+        f"/customers/{c.id}/email-statement",
+        data={"email": "owner@northernmart.ca", "range": "30d"},
+    )
+    assert ok_stmt.status_code == 302
+    assert len(sent) == 1
+    assert sent[0]["to"] == "owner@northernmart.ca"
+    assert sent[0]["attachments"][0][0].endswith(".pdf")
+    assert sent[0]["attachments"][0][1].startswith(b"%PDF")
+
+    # Valid email receipt sends real PDF attachment
+    ok_rec = client.post(
+        f"/customers/{c.id}/payments/{p.id}/email-receipt",
+        data={"email": "owner@northernmart.ca"},
+    )
+    assert ok_rec.status_code == 302
+    assert len(sent) == 2
+    assert "REC-MAIL-1" in sent[1]["subject"]
+    assert sent[1]["attachments"][0][1].startswith(b"%PDF")
+
+    actions = {a.action for a in ActivityLog.query.filter_by(customer_id=c.id).all()}
+    assert "statement_emailed" in actions
+    assert "receipt_emailed" in actions
+
+    # Backup verify passes cleanly without touching DB
+    zip_bytes = make_backup()
+    info = verify_backup(zip_bytes)
+    assert info["tables"] >= 5
+    assert info["rows"] >= 3
+
+    # Service worker endpoint + offline banner + CI workflow exist
+    sw = client.get("/sw.js")
+    assert sw.status_code == 200
+    assert "javascript" in sw.content_type
+    assert sw.headers.get("Service-Worker-Allowed") == "/"
+    assert "offline-banner" in client.get("/route/").get_data(as_text=True)
+    assert (Path(__file__).resolve().parent.parent / ".github" / "workflows" / "test.yml").exists()

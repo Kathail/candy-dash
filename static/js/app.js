@@ -258,7 +258,7 @@
       e.detail.headers["X-CSRFToken"] = csrfToken();
     });
 
-    // Error handling for HTMX swaps
+    // Error handling for HTMX swaps & network drops
     document.body.addEventListener("htmx:beforeSwap", (e) => {
       if (e.detail.xhr.status === 422 || e.detail.xhr.status === 400) {
         e.detail.shouldSwap = true;
@@ -269,6 +269,27 @@
         }));
         e.detail.shouldSwap = false;
       }
+    });
+
+    document.body.addEventListener("htmx:sendError", () => {
+      document.dispatchEvent(new CustomEvent("show-toast", {
+        detail: { message: "No connection — wait for signal and retry.", category: "warning" },
+      }));
+    });
+
+    // Offline / online status banner
+    const offlineBanner = document.getElementById("offline-banner");
+    const syncOnlineStatus = () => {
+      if (!offlineBanner) return;
+      offlineBanner.classList.toggle("hidden", navigator.onLine !== false);
+    };
+    syncOnlineStatus();
+    window.addEventListener("offline", syncOnlineStatus);
+    window.addEventListener("online", () => {
+      syncOnlineStatus();
+      document.dispatchEvent(new CustomEvent("show-toast", {
+        detail: { message: "Back online.", category: "success" },
+      }));
     });
 
     // Keyboard shortcuts
@@ -285,11 +306,9 @@
       }
     });
 
-    // Unregister any leftover service workers
+    // Register network-first service worker for offline route resilience
     if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.getRegistrations().then(function(registrations) {
-        for (var reg of registrations) { reg.unregister(); }
-      });
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
   });
 

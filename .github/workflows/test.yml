@@ -1,0 +1,45 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install system deps and Python packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libpq-dev
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run pytest suite
+        env:
+          FLASK_ENV: development
+        run: pytest -q
+
+      - name: Compile Jinja templates & verify production wsgi import
+        env:
+          FLASK_ENV: production
+          SECRET_KEY: ci-test-secret-key
+        run: |
+          python -m compileall -q app wsgi.py
+          python -c "
+          import glob, wsgi
+          env = wsgi.app.jinja_env
+          for f in sorted(glob.glob('templates/**/*.html', recursive=True)):
+              env.get_template(f.removeprefix('templates/'))
+          print('All templates and wsgi OK')
+          "

@@ -1369,21 +1369,25 @@ def payment_receipt_pdf(id, payment_id):
 
 
 # ---------------------------------------------------------------------------
-# Account Statement PDF
+# Account Statement PDF + Email Statement / Receipt
 # ---------------------------------------------------------------------------
 
-@bp.route("/<int:id>/statement.pdf")
-@login_required
-@staff_required
-def statement_pdf(id):
-    """Generate a branded Account Statement PDF for a customer."""
+_EMAIL_RE = None
+
+
+def _is_valid_email(addr: str) -> bool:
+    import re
+    global _EMAIL_RE
+    if _EMAIL_RE is None:
+        _EMAIL_RE = re.compile(r"^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$")
+    return bool(addr and len(addr) <= 254 and _EMAIL_RE.match(addr))
+
+
+def _build_statement_pdf_response(customer, start_str="", end_str=""):
+    """Build (Response, filename, period_label) for a customer's Account Statement PDF."""
     import re
     from app.recompute import _as_utc, _sort_key
 
-    customer = db.get_or_404(Customer, id)
-
-    start_str = request.args.get("start_date", "").strip()
-    end_str = request.args.get("end_date", "").strip()
     start_d = end_d = None
     try:
         start_d = date.fromisoformat(start_str) if start_str else None
@@ -1470,7 +1474,7 @@ def statement_pdf(id):
     safe_name = re.sub(r"[^\w-]", "_", customer.name)
     filename = f"statement_{safe_name}_{today.strftime('%Y%m%d')}.pdf"
 
-    return generate_report_pdf(
+    resp = generate_report_pdf(
         title=f"Account Statement — {customer.name}",
         period_label=period_label,
         generated_label=today.strftime("%B %d, %Y"),
@@ -1495,3 +1499,151 @@ def statement_pdf(id):
         ),
         filename=filename,
     )
+    return resp, filename, period_label
+
+
+@bp.route("/<int:id>/statement.pdf")
+@login_required
+@staff_required
+def statement_pdf(id):
+    """Generate a branded Account Statement PDF for a customer."""
+    customer = db.get_or_404(Customer, id)
+    start_str = request.args.get("start_date", "").strip()
+    end_str = request.args.get("end_date", "").strip()
+    resp, _filename, _period = _build_statement_pdf_response(customer, start_str, end_str)
+    return resp
+
+
+@bp.route("/<int:id>/email-statement", methods=["POST"])
+@login_required
+@staff_required
+@limiter.limit("15 per hour")
+def email_statement(id):
+    """Email a customer's Account Statement PDF via Resend."""
+    from html import escape as html_escape
+    from app.mail import MailError, send_email
+
+    customer = db.get_or_404(Customer, id)
+    recipient = request.form.get("email", "").strip()
+    if not _is_valid_email(recipient):
+        flash("Please enter a valid email address.", "error")
+        return redirect(url_for("customers.profile", id=customer.id))
+
+    today = local_today()
+    range_preset = request.form.get("range", "all").strip()
+    start_str = request.form.get("start_date", "").strip()
+    end_str = request.form.get("end_date", "").strip()
+    if not start_str and range_preset == "30d":
+        start_str, end_str = (today - timedelta(days=30)).isoformat(), today.isoformat()
+    elif not start_str and range_preset == "90d":
+        start_str, end_str = (today - timedelta(days=90)).isoformat(), today.isoformat()
+    elif not start_str and range_preset == "ytd":
+        start_str, end_str = date(today.year, 1, 1).isoformat(), today.isoformat()
+
+    resp, filename, period_label = _build_statement_pdf_response(customer, start_str, end_str)
+    pdf_bytes = resp.get_data()
+    balance_due = customer.balance or Decimal("0.00")
+
+    subject = f"Account Statement — {customer.name} (Northern Sweet Supply)"
+    safe_cust = html_escape(customer.name)
+    safe_period = html_escape(period_label)
+    html_body = (
+        f"<p>Hello,</p>"
+        f"<p>Please find attached the account statement for <strong>{safe_cust}</strong> "
+        f"({safe_period}).</p>"
+        f"<p><strong>Current Balance Due:</strong> {pdf_money(balance_due)}</p>"
+        f"<p>Thank you for your business!<br>Northern Sweet Supply</p>"
+    )
+    text_body = (
+        f"Hello,\n\n"
+        f"Please find attached the account statement for {customer.name} ({period_label}).\n"
+        f"Current Balance Due: {pdf_money(balance_due)}\n\n"
+        f"Thank you for your business!\nNorthern Sweet Supply"
+    )
+
+    try:
+        send_email(
+            to=recipient,
+            subject=subject,
+            html=html_body,
+            text=text_body,
+            attachments=[(filename, pdf_bytes)],
+        )
+    except MailError as exc:
+        logging.warning("Failed to email statement for customer #%s: %s", customer.id, exc)
+        flash(f"Could not send email: {exc}", "error")
+        return redirect(url_for("customers.profile", id=customer.id))
+
+    db.session.add(ActivityLog(
+        customer_id=customer.id,
+        user_id=current_user.id,
+        action="statement_emailed",
+        description=f"Emailed Account Statement ({period_label}) to {recipient}",
+    ))
+    audit("statement_emailed", f"Emailed statement for '{customer.name}' to {recipient}")
+    db.session.commit()
+    flash(f"Statement emailed to {recipient}.", "success")
+    return redirect(url_for("customers.profile", id=customer.id))
+
+
+@bp.route("/<int:id>/payments/<int:payment_id>/email-receipt", methods=["POST"])
+@login_required
+@staff_required
+@limiter.limit("20 per hour")
+def email_receipt(id, payment_id):
+    """Email a single payment receipt PDF via Resend."""
+    import re
+    from html import escape as html_escape
+    from app.mail import MailError, send_email
+
+    payment = db.get_or_404(Payment, payment_id)
+    if payment.customer_id != id:
+        abort(404)
+    customer = db.get_or_404(Customer, id)
+
+    recipient = request.form.get("email", "").strip()
+    if not _is_valid_email(recipient):
+        flash("Please enter a valid email address.", "error")
+        return redirect(url_for("customers.profile", id=customer.id))
+
+    pdf_bytes = generate_receipt_pdf(payment, customer)
+    safe_name = re.sub(r"[^\w-]", "_", customer.name)
+    filename = f"{payment.receipt_number}_{safe_name}.pdf"
+
+    subject = f"Receipt #{payment.receipt_number} — Northern Sweet Supply"
+    safe_cust = html_escape(customer.name)
+    safe_rec = html_escape(payment.receipt_number or "")
+    html_body = (
+        f"<p>Hello,</p>"
+        f"<p>Please find attached receipt <strong>#{safe_rec}</strong> for <strong>{safe_cust}</strong>.</p>"
+        f"<p>Thank you for your business!<br>Northern Sweet Supply</p>"
+    )
+    text_body = (
+        f"Hello,\n\n"
+        f"Please find attached receipt #{payment.receipt_number} for {customer.name}.\n\n"
+        f"Thank you for your business!\nNorthern Sweet Supply"
+    )
+
+    try:
+        send_email(
+            to=recipient,
+            subject=subject,
+            html=html_body,
+            text=text_body,
+            attachments=[(filename, pdf_bytes)],
+        )
+    except MailError as exc:
+        logging.warning("Failed to email receipt #%s: %s", payment.id, exc)
+        flash(f"Could not send email: {exc}", "error")
+        return redirect(url_for("customers.profile", id=customer.id))
+
+    db.session.add(ActivityLog(
+        customer_id=customer.id,
+        user_id=current_user.id,
+        action="receipt_emailed",
+        description=f"Emailed Receipt #{payment.receipt_number} to {recipient}",
+    ))
+    audit("receipt_emailed", f"Emailed receipt #{payment.receipt_number} for '{customer.name}' to {recipient}")
+    db.session.commit()
+    flash(f"Receipt #{payment.receipt_number} emailed to {recipient}.", "success")
+    return redirect(url_for("customers.profile", id=customer.id))

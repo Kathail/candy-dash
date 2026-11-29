@@ -29,13 +29,18 @@
   {% endif %}
 
   {# ── KPI Cards ── #}
-  <div class="grid grid-cols-3 gap-3">
+  <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
     <div class="bg-panel rounded-xl border border-app p-4 animate-fade-in-up stagger-1">
       <p class="text-2xs font-semibold text-gray-500 uppercase tracking-wider">Stops</p>
       <p class="text-xl font-bold text-gray-100 mt-1">{{ completed_stops }}/{{ total_stops }}</p>
       <div class="mt-2 h-1.5 bg-gray-700 rounded-full overflow-hidden">
         <div class="h-full rounded-full transition-all {{ 'bg-green-500' if pct == 100 else 'bg-indigo-500' }}" style="width: {{ pct }}%"></div>
       </div>
+    </div>
+    <div class="bg-panel rounded-xl border border-app p-4 animate-fade-in-up stagger-2">
+      <p class="text-2xs font-semibold text-gray-500 uppercase tracking-wider">Sold</p>
+      <p class="text-xl font-bold text-amber-400 mt-1">{{ (sales_sum|default(0))|currency }}</p>
+      <p class="text-2xs text-gray-500 mt-1">delivered today</p>
     </div>
     <div class="bg-panel rounded-xl border border-app p-4 animate-fade-in-up stagger-2">
       <p class="text-2xs font-semibold text-gray-500 uppercase tracking-wider">Collected</p>
@@ -50,6 +55,36 @@
       </a>
     </div>
   </div>
+
+  {# ── Deposit & Payment Breakdown ── #}
+  {% if payment_breakdown is defined and payment_breakdown %}
+  <div class="bg-panel rounded-xl border border-app overflow-hidden animate-fade-in-up stagger-3">
+    <div class="px-4 py-3 border-b border-app flex items-center justify-between">
+      <div class="flex items-center gap-2">
+        <div class="w-5 h-5 rounded-md bg-emerald-500/15 flex items-center justify-center">
+          <span aria-hidden="true" class="text-2xs font-black text-emerald-400">$</span>
+        </div>
+        <h2 class="text-sm font-semibold text-gray-100">Deposit &amp; Payment Breakdown</h2>
+      </div>
+      <span class="text-xs font-bold text-green-400 tabular-nums">{{ payment_sum|currency }}</span>
+    </div>
+    <div class="divide-y divide-gray-700/50">
+      {% for row in payment_breakdown %}
+      <div class="flex items-center justify-between px-4 py-2.5 text-sm">
+        <div class="flex items-center gap-2">
+          <span class="px-2 py-0.5 text-2xs font-semibold rounded-full
+                       {{ 'bg-emerald-500/20 text-emerald-300' if row.type == 'cash'
+                          else 'bg-blue-500/20 text-blue-300' if row.type == 'cheque'
+                          else 'bg-purple-500/20 text-purple-300' if row.type == 'etransfer'
+                          else 'bg-gray-700 text-muted' }}">{{ row.label }}</span>
+          <span class="text-2xs text-gray-500">{{ row.count }} payment{{ '' if row.count == 1 else 's' }}</span>
+        </div>
+        <span class="font-bold text-gray-100 tabular-nums">{{ row.amount|currency }}</span>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
 
   {# ── Download Receipts ── #}
   {% if payment_count > 0 %}
@@ -114,7 +149,18 @@
         </svg>
       </div>
       <h2 class="text-sm font-semibold text-gray-100">Missed</h2>
-      <span class="text-2xs text-gray-500 ml-auto">{{ missed_list|length }}</span>
+      <span class="text-2xs text-gray-500">{{ missed_list|length }}</span>
+      {% if current_user.can_write %}
+      <form method="POST" action="{{ url_for('route.carry_over_stops') }}" class="ml-auto"
+            onsubmit="return confirm('Move {{ missed_list|length }} missed stop{{ '' if missed_list|length == 1 else 's' }} to {{ next_date|dateformat('%b %d') }}?')">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="from_date" value="{{ route_date.isoformat() }}">
+        <input type="hidden" name="to_date" value="{{ next_date.isoformat() }}">
+        <button type="submit" class="text-2xs font-semibold text-indigo-400 hover:text-indigo-300 btn-press">
+          Move to {{ next_date|dateformat('%b %d') }} &rarr;
+        </button>
+      </form>
+      {% endif %}
     </div>
     <div class="divide-y divide-gray-700/50">
       {% for stop in missed_list %}
