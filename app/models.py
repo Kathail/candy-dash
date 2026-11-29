@@ -6,7 +6,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from app import db
 
 VALID_CUSTOMER_STATUSES = ("active", "inactive", "lead")
-VALID_ROLES = ("owner", "admin", "bookkeeper", "demo")
+VALID_ROLES = ("owner", "admin", "bookkeeper")
 VALID_PAYMENT_TYPES = ("cash", "cheque", "credit", "debit", "etransfer", "scholtens", "other")
 
 

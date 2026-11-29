@@ -132,6 +132,7 @@ def create_app():
         blocked_download_endpoints = {
             "customers.invoice_pdf",
             "customers.payment_receipt_pdf",
+            "customers.statement_pdf",
             "purchases.pdf",
             "route.receipts_zip",
         }

@@ -65,8 +65,15 @@
 
     {# Receipt #}
     {% if receipt_number is defined and receipt_number %}
-    <div class="mt-2 ml-9 px-2.5 py-1.5 bg-green-500/10 rounded-lg border border-green-500/20 animate-pop-in">
+    <div class="mt-2 ml-9 px-2.5 py-1.5 bg-green-500/10 rounded-lg border border-green-500/20 animate-pop-in flex items-center justify-between gap-2">
       <p class="text-2xs text-green-400">&#127881; Payment recorded &mdash; {{ receipt_number }}</p>
+      {% if payment_id is defined and payment_id %}
+      <a href="{{ url_for('customers.payment_receipt_pdf', id=stop.customer_id, payment_id=payment_id) }}"
+         target="_blank" rel="noopener noreferrer"
+         class="text-2xs font-semibold text-indigo-300 hover:text-indigo-200 underline underline-offset-2 shrink-0">
+        Receipt PDF
+      </a>
+      {% endif %}
     </div>
     {% endif %}
 
@@ -110,18 +117,26 @@
     </div>
 
     {# Payment form #}
-    <div x-show="showPay" x-transition.duration.200ms x-cloak class="mt-3 pt-3 border-t border-app">
+    <div x-show="showPay" x-transition.duration.200ms x-cloak class="mt-3 pt-3 border-t border-app"
+         x-data="{ sold: '', paid: '', bal: {{ (stop.customer.balance or 0)|float }} }">
       <form hx-post="{{ url_for('route.complete_stop', id=stop.id) }}"
             hx-target="#stop-{{ stop.id }}" hx-swap="outerHTML"
             class="flex flex-col gap-2">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <div class="flex gap-2">
           <input type="number" name="amount_sold" step="0.01" min="0" inputmode="decimal"
-                 aria-label="Amount sold" placeholder="Sold $"
+                 x-model="sold" aria-label="Amount sold" placeholder="Sold $"
                  class="flex-1 theme-input rounded-xl text-sm min-h-[44px]">
           <input type="number" name="amount" step="0.01" min="0" inputmode="decimal"
-                 placeholder="Paid $" aria-label="Amount paid"
+                 x-model="paid" placeholder="Paid $" aria-label="Amount paid"
                  class="flex-1 theme-input rounded-xl text-sm min-h-[44px]">
+        </div>
+        <div x-show="((Number(bal) || 0) + (Number(sold) || 0)) > 0" class="flex justify-end">
+          <button type="button"
+                  @click="paid = ((Number(bal) || 0) + (Number(sold) || 0)).toFixed(2)"
+                  class="text-2xs font-semibold text-emerald-400 hover:text-emerald-300 px-2 py-1 rounded-md bg-emerald-500/10 border border-emerald-500/20 transition-colors btn-press">
+            Pay full ($<span x-text="((Number(bal) || 0) + (Number(sold) || 0)).toFixed(2)"></span>)
+          </button>
         </div>
         <div class="flex gap-2">
           <select name="payment_type" aria-label="Payment type"

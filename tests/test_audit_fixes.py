@@ -557,3 +557,143 @@ def test_second_audit_template_and_analytics_fixes(app, db):
     client.post("/logout")
     _login(client, "demo", "demopassword123")
     assert "/change-password" not in client.get("/profile").get_data(as_text=True)
+
+
+def test_demo_account_removed_and_deactivated_safely(app, db):
+    """/demo route is gone, login has no Try Demo button, and init_database deactivates legacy demo rows."""
+    from app.init_db import init_database
+    from app.models import User, VALID_ROLES
+
+    assert "demo" not in VALID_ROLES
+    client = app.test_client()
+    assert client.get("/demo").status_code == 404
+    assert "Try Demo" not in client.get("/login").get_data(as_text=True)
+
+    # A pre-existing demo user row is deactivated (never deleted, preserving FKs)
+    legacy_demo = _make_user(db, "demo", "demo", "demopassword123")
+    assert legacy_demo.is_active is True
+    init_database()
+    refreshed = db.session.get(User, legacy_demo.id)
+    assert refreshed is not None
+    assert refreshed.is_active is False
+
+
+def test_dashboard_total_to_collect_matches_receivables(app, db):
+    """Dashboard Total to Collect reflects true outstanding balances across all non-deleted customers."""
+    from app.models import Customer
+
+    _make_user(db, "boss", "owner")
+    db.session.add_all([
+        Customer(name="Store A", status="active", balance=Decimal("325.50")),
+        Customer(name="Store B", status="inactive", balance=Decimal("100.00")),
+        Customer(name="Store C", status="deleted", balance=Decimal("999.00")),
+        Customer(name="Store D", status="active", balance=Decimal("0.00")),
+    ])
+    db.session.commit()
+
+    client = app.test_client()
+    _login(client, "boss")
+    html = client.get("/dashboard").get_data(as_text=True)
+    assert "$425.50" in html
+    assert "2 accounts owing" in html
+
+
+def test_customer_profile_actions_and_statement_pdf(app, db):
+    """Profile exposes Statement PDF, Add Invoice, and Adjust Balance; statement PDF builds cleanly."""
+    from app.models import Customer, Invoice, Payment
+
+    _make_user(db, "boss", "owner")
+    _make_user(db, "bk", "bookkeeper")
+    c = Customer(name="Maple & Sweets", city="Timmins", status="active", balance=Decimal("0"))
+    db.session.add(c)
+    db.session.commit()
+
+    client = app.test_client()
+    _login(client, "boss")
+    client.post(f"/customers/{c.id}/invoices/add",
+                data={"amount": "200", "invoice_date": "2026-04-01", "invoice_number": "ST-1"})
+    client.post(f"/customers/{c.id}/payment",
+                data={"amount_sold": "0", "amount_paid": "75", "payment_type": "etransfer"})
+
+    prof_html = client.get(f"/customers/{c.id}").get_data(as_text=True)
+    assert f"/customers/{c.id}/statement.pdf" in prof_html
+    assert f"/customers/{c.id}/invoices/add" in prof_html
+    assert f"/customers/{c.id}/adjust-balance" in prof_html
+
+    # Statement PDF returns valid PDF bytes (full history and date-filtered)
+    resp = client.get(f"/customers/{c.id}/statement.pdf")
+    assert resp.status_code == 200
+    assert resp.mimetype == "application/pdf"
+    assert resp.get_data().startswith(b"%PDF")
+
+    resp_filtered = client.get(f"/customers/{c.id}/statement.pdf?start_date=2026-04-02&end_date=2026-04-30")
+    assert resp_filtered.status_code == 200
+    assert resp_filtered.get_data().startswith(b"%PDF")
+
+    # Bookkeeper sees Add Invoice & Statement PDF, but NOT admin-only Adjust Balance
+    client.post("/logout")
+    _login(client, "bk")
+    bk_html = client.get(f"/customers/{c.id}").get_data(as_text=True)
+    assert f"/customers/{c.id}/statement.pdf" in bk_html
+    assert f"/customers/{c.id}/invoices/add" in bk_html
+    assert f"/customers/{c.id}/adjust-balance" not in bk_html
+
+
+def test_route_pay_full_and_htmx_receipt_pdf_link_and_planner_customer_ids(app, db):
+    """Completed route stop returns Receipt PDF link; planner /all-stops returns customer_ids."""
+    from app.helpers import local_today
+    from app.models import Customer, RouteStop
+
+    today = local_today()
+    _make_user(db, "boss", "owner")
+    c = Customer(name="North Mart", status="active", balance=Decimal("120.00"))
+    db.session.add(c)
+    db.session.flush()
+    stop = RouteStop(customer_id=c.id, route_date=today, sequence=1)
+    db.session.add(stop)
+    db.session.commit()
+
+    client = app.test_client()
+    _login(client, "boss")
+
+    # Planner /all-stops includes customer_ids for accurate recurring dot deduping
+    all_stops = client.get("/planner/all-stops").get_json()
+    today_entry = all_stops[today.isoformat()]
+    assert today_entry["total"] == 1
+    assert c.id in today_entry["customer_ids"]
+
+    # Route page includes Pay full helper
+    assert "Pay full" in client.get("/route/").get_data(as_text=True)
+
+    # Completing stop via HTMX with payment returns direct Receipt PDF link
+    resp = client.post(
+        f"/route/stop/{stop.id}/complete",
+        data={"amount_sold": "30", "amount": "150", "payment_type": "cash"},
+        headers={"HX-Request": "true"},
+    )
+    assert resp.status_code == 200
+    card_html = resp.get_data(as_text=True)
+    assert "Receipt PDF" in card_html
+    assert f"/customers/{c.id}/payments/" in card_html
+
+
+def test_hst_report_shows_purchases_itc_reference(app, db):
+    """HST report surfaces Purchases & Estimated ITC reference when purchases exist in period."""
+    from app.models import Customer, Invoice, Purchase
+
+    _make_user(db, "boss", "owner")
+    c = Customer(name="Taxable Store", status="active", tax_exempt=False, balance=Decimal("0"))
+    db.session.add(c)
+    db.session.flush()
+    db.session.add(Invoice(customer_id=c.id, amount=Decimal("226.00"),
+                           invoice_date=date(2026, 4, 5), status="unpaid"))
+    db.session.add(Purchase(supplier="Scholtens", amount=Decimal("113.00"),
+                            purchase_date=date(2026, 4, 6)))
+    db.session.commit()
+
+    client = app.test_client()
+    _login(client, "boss")
+    html = client.get("/reports/tax?start_date=2026-04-01&end_date=2026-04-30").get_data(as_text=True)
+    assert "Purchases &amp; Estimated ITCs (Reference)" in html
+    assert "$113.00" in html
+    assert "$13.00" in html  # 13% HST backed out of $113.00 purchase

@@ -198,7 +198,7 @@ def add_stop():
         flash("Invalid date.", "error")
         return redirect(url_for("planner.index"))
 
-    customer = Customer.query.get_or_404(customer_id)
+    customer = db.get_or_404(Customer, customer_id)
     if customer.status == "deleted":
         if request.headers.get("X-Requested-With") == "XMLHttpRequest":
             return jsonify({"error": "Cannot add a deleted customer to a route."}), 400
@@ -334,7 +334,7 @@ def add_city():
 @staff_required
 def remove_stop(id):
     """Remove a stop from the route. If it came from a recurring schedule, skip that date."""
-    stop = RouteStop.query.get_or_404(id)
+    stop = db.get_or_404(RouteStop, id)
     customer_id = stop.customer_id
     route_date = stop.route_date
 
@@ -444,7 +444,7 @@ def recurring_add():
     except ValueError:
         return jsonify({"error": "Invalid start_date."}), 400
 
-    customer = Customer.query.get_or_404(customer_id)
+    customer = db.get_or_404(Customer, customer_id)
     if customer.status == "deleted":
         return jsonify({"error": "Cannot schedule a deleted customer."}), 400
 
@@ -486,7 +486,7 @@ def recurring_add():
 @staff_required
 def recurring_delete(id):
     """Deactivate a recurring schedule."""
-    r = RecurringStop.query.get_or_404(id)
+    r = db.get_or_404(RecurringStop, id)
     r.is_active = False
     db.session.commit()
     return jsonify({"success": True})
@@ -499,24 +499,25 @@ def recurring_delete(id):
 @bp.route("/all-stops")
 @login_required
 def all_stops():
-    """Return JSON of stop counts per date for calendar rendering."""
+    """Return JSON of stop counts and customer IDs per date for calendar rendering."""
     cutoff = local_today() - timedelta(days=90)
     rows = (
         db.session.query(
             RouteStop.route_date,
-            func.count(RouteStop.id).label("total"),
-            func.sum(db.case((RouteStop.completed.is_(True), 1), else_=0)).label("done"),
+            RouteStop.customer_id,
+            RouteStop.completed,
         )
         .filter(RouteStop.route_date >= cutoff)
-        .group_by(RouteStop.route_date)
         .all()
     )
 
     result = {}
-    for r in rows:
-        result[r.route_date.isoformat()] = {
-            "total": r.total,
-            "done": int(r.done or 0),
-        }
+    for route_d, customer_id, completed in rows:
+        key = route_d.isoformat()
+        entry = result.setdefault(key, {"total": 0, "done": 0, "customer_ids": []})
+        entry["total"] += 1
+        if completed:
+            entry["done"] += 1
+        entry["customer_ids"].append(customer_id)
 
     return jsonify(result)

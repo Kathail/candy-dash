@@ -60,8 +60,16 @@ def index():
         Payment.payment_date >= yest_start, Payment.payment_date <= yest_end
     ).scalar() or Decimal("0")
 
-    # Outstanding today — sold today minus collected today
-    total_outstanding = max(sales_sum - payment_sum, Decimal("0"))
+    # Total receivables across all non-deleted customers (matches /balances & /analytics)
+    total_outstanding, overdue_count = db.session.query(
+        func.coalesce(func.sum(Customer.balance), Decimal("0")),
+        func.count(Customer.id),
+    ).filter(
+        Customer.status != "deleted",
+        Customer.balance > 0,
+    ).one()
+    total_outstanding = total_outstanding or Decimal("0")
+    overdue_count = overdue_count or 0
 
     # Customer counts (combined into single query)
     cust_counts = dict(
@@ -72,15 +80,6 @@ def index():
     )
     active_customers = cust_counts.get("active", 0)
     lead_count = cust_counts.get("lead", 0)
-
-    # Customers sold to today who still owe (amount_sold > amount_paid)
-    overdue_count = db.session.query(
-        func.count(func.distinct(Payment.customer_id))
-    ).filter(
-        Payment.payment_date >= day_start,
-        Payment.payment_date <= day_end,
-        Payment.amount_sold > Payment.amount,
-    ).scalar() or 0
 
     # Today's route stops with customer info
     todays_stops = (

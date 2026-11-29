@@ -421,8 +421,12 @@ function plannerApp() {
       // Count how many recurring schedules match this date
       // that aren't already materialized in allStops
       const target = new Date(dateStr + 'T00:00:00');
-      const stopData = this.allStops[dateStr] || [];
-      const existingCustomerIds = new Set(Array.isArray(stopData) ? stopData.map(s => s.customer_id) : []);
+      const stopData = this.allStops[dateStr];
+      const existingCustomerIds = new Set(
+        Array.isArray(stopData)
+          ? stopData.map(s => s.customer_id)
+          : (stopData && Array.isArray(stopData.customer_ids) ? stopData.customer_ids : [])
+      );
       let count = 0;
       for (const r of this.recurring) {
         if (existingCustomerIds.has(r.customer_id)) continue;

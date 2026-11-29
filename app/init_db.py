@@ -130,28 +130,13 @@ def init_database():
         else:
             log.info("Default admin user created with ADMIN_PASSWORD from environment.")
 
-    # Create demo user only if DEMO_ENABLED=true (opt-in)
-    if os.environ.get("DEMO_ENABLED", "").lower() in ("true", "1", "yes"):
-        if not User.query.filter_by(username="demo").first():
-            demo = User(
-                username="demo",
-                email="demo@candyroute.local",
-                role="demo",
-                is_active=True,
-            )
-            demo_password = os.environ.get("DEMO_PASSWORD", "demo")
-            demo.set_password(demo_password)
-            db.session.add(demo)
-            db.session.commit()
-            log.info("Demo user created (username: demo, password: %s)",
-                     "from DEMO_PASSWORD env var" if os.environ.get("DEMO_PASSWORD") else "demo (default)")
-    else:
-        # Deactivate demo user if it exists and DEMO_ENABLED is not set
-        demo_user = User.query.filter_by(username="demo", role="demo").first()
-        if demo_user and demo_user.is_active:
-            demo_user.is_active = False
-            db.session.commit()
-            log.info("Demo user deactivated (set DEMO_ENABLED=true to re-enable)")
+    # Permanently deactivate any legacy demo accounts (never delete rows so FKs stay intact)
+    demo_users = User.query.filter_by(role="demo", is_active=True).all()
+    if demo_users:
+        for du in demo_users:
+            du.is_active = False
+        db.session.commit()
+        log.info("Deactivated %d legacy demo user(s).", len(demo_users))
 
     # Add unique index on invoice_number (partial: non-NULL only)
     try:

@@ -196,7 +196,7 @@ def add():
 def edit(id):
     """Edit a purchase."""
     from app.routes.catalog import CATALOG
-    purchase = Purchase.query.get_or_404(id)
+    purchase = db.get_or_404(Purchase, id)
     suppliers = [
         s[0]
         for s in db.session.query(Purchase.supplier).distinct().order_by(Purchase.supplier).all()
@@ -253,7 +253,7 @@ def pdf(id):
     from reportlab.lib import colors
     from app.helpers import format_currency, format_date
 
-    purchase = Purchase.query.get_or_404(id)
+    purchase = db.get_or_404(Purchase, id)
 
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=letter, topMargin=0.5 * inch)
@@ -360,7 +360,7 @@ def pdf(id):
 @admin_required
 def delete(id):
     """Delete a purchase."""
-    purchase = Purchase.query.get_or_404(id)
+    purchase = db.get_or_404(Purchase, id)
     audit("purchase_deleted", f"Deleted purchase #{purchase.id} ${purchase.amount:,.2f} from '{purchase.supplier}'")
     db.session.delete(purchase)
     db.session.commit()

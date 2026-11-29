@@ -10,7 +10,7 @@ from sqlalchemy import func
 from app import db
 from app.helpers import (staff_required, export_response, parse_date_range,
                          generate_hst_report_pdf, generate_report_pdf, pdf_money, local_today)
-from app.models import Customer, Invoice
+from app.models import Customer, Invoice, Purchase
 
 bp = Blueprint("reports", __name__, url_prefix="/reports")
 
@@ -372,6 +372,20 @@ def tax():
         ]
         return export_response(export_rows, headers, filename_base, fmt, title="HST Report")
 
+    # Purchases in period (informational ITC estimate for accountant review; does not alter HST Collected)
+    purchases_agg = (
+        db.session.query(
+            func.count(Purchase.id),
+            func.coalesce(func.sum(Purchase.amount), Decimal("0.00")),
+        )
+        .filter(Purchase.purchase_date >= start_date, Purchase.purchase_date <= end_date)
+        .one()
+    )
+    purchases_count = purchases_agg[0] or 0
+    purchases_gross = purchases_agg[1] or Decimal("0.00")
+    purchases_net, estimated_itc = split_hst(purchases_gross, exempt=False)
+    estimated_net_hst = tax_hst - estimated_itc
+
     return render_template(
         "reports/tax.html",
         taxable_rows=taxable_rows,
@@ -384,6 +398,11 @@ def tax():
         total_net=tax_net + ex_gross,
         total_hst=tax_hst,
         total_gross=tax_gross + ex_gross,
+        purchases_count=purchases_count,
+        purchases_gross=purchases_gross,
+        purchases_net=purchases_net,
+        estimated_itc=estimated_itc,
+        estimated_net_hst=estimated_net_hst,
         start=start,
         end=end,
     )

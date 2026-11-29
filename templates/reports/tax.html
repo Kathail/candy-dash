@@ -176,5 +176,33 @@
     {% endif %}
   </div>
 
+  {# ── Purchases / Estimated ITC Reference ── #}
+  {% if purchases_count is defined and purchases_count > 0 %}
+  <div class="bg-panel rounded-xl border border-app p-5 animate-fade-in-up">
+    <div class="flex items-center justify-between gap-2 mb-3">
+      <div>
+        <h2 class="text-sm font-semibold text-gray-100">Purchases &amp; Estimated ITCs (Reference)</h2>
+        <p class="text-2xs text-gray-500 mt-0.5">{{ purchases_count }} purchase{{ '' if purchases_count == 1 else 's' }} recorded in this period &middot; assumes {{ (hst_rate * 100)|int }}% HST-inclusive receipts (verify with accountant)</p>
+      </div>
+      <a href="{{ url_for('purchases.index', start_date=start.strftime('%Y-%m-%d'), end_date=end.strftime('%Y-%m-%d')) }}"
+         class="text-xs font-medium text-indigo-400 hover:text-indigo-300 shrink-0">View purchases &rarr;</a>
+    </div>
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 tabular-nums">
+      <div class="bg-app rounded-lg border border-app p-3">
+        <p class="text-2xs font-semibold text-gray-500 uppercase tracking-wider">Purchases (Gross)</p>
+        <p class="text-base font-bold text-gray-100 mt-0.5">{{ purchases_gross|currency }}</p>
+      </div>
+      <div class="bg-app rounded-lg border border-app p-3">
+        <p class="text-2xs font-semibold text-gray-500 uppercase tracking-wider">Est. HST Paid (ITC)</p>
+        <p class="text-base font-bold text-amber-400 mt-0.5">{{ estimated_itc|currency }}</p>
+      </div>
+      <div class="bg-app rounded-lg border border-app p-3">
+        <p class="text-2xs font-semibold text-gray-500 uppercase tracking-wider">Est. Net Remittance</p>
+        <p class="text-base font-bold {{ 'text-indigo-300' if estimated_net_hst >= 0 else 'text-emerald-400' }} mt-0.5">{{ estimated_net_hst|currency }}</p>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
 </div>
 {% endblock %}

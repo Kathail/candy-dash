@@ -145,7 +145,7 @@ def index():
 @staff_required
 def complete_stop(id):
     """Mark a route stop as completed. Optionally record a payment."""
-    stop = RouteStop.query.get_or_404(id)
+    stop = db.get_or_404(RouteStop, id)
     route_date = stop.route_date  # Save before any potential rollback
 
     def _invalid(msg):
@@ -163,6 +163,7 @@ def complete_stop(id):
     if payment_type not in VALID_PAYMENT_TYPES:
         payment_type = "other"
     receipt_number = None
+    payment_id = None
 
     try:
         amount_paid = Decimal(amount_str) if amount_str else Decimal("0")
@@ -202,6 +203,7 @@ def complete_stop(id):
             )
             if dup is not None:
                 receipt_number = dup.receipt_number
+                payment_id = dup.id
             else:
                 previous_balance = customer.balance
                 receipt_number = generate_receipt_number()
@@ -237,6 +239,7 @@ def complete_stop(id):
 
                 db.session.flush()
                 assert payment.id is not None, "Payment flush failed to generate ID"
+                payment_id = payment.id
                 recompute_customer(customer.id)
 
                 parts = []
@@ -271,7 +274,12 @@ def complete_stop(id):
 
     # For HTMX, return the updated stop card with trigger to refresh totals
     if request.headers.get("HX-Request"):
-        response = make_response(render_template("partials/stop_card.html", stop=stop, receipt_number=receipt_number))
+        response = make_response(render_template(
+            "partials/stop_card.html",
+            stop=stop,
+            receipt_number=receipt_number,
+            payment_id=payment_id,
+        ))
         response.headers["HX-Trigger"] = "stopCompleted"
         return response
 
@@ -284,7 +292,7 @@ def complete_stop(id):
 @staff_required
 def uncomplete_stop(id):
     """Unmark a route stop."""
-    stop = RouteStop.query.get_or_404(id)
+    stop = db.get_or_404(RouteStop, id)
     stop.completed = False
     stop.completed_at = None
     audit("stop_uncompleted", f"Uncompleted route stop for customer #{stop.customer_id} on {stop.route_date}")
@@ -308,7 +316,7 @@ def uncomplete_stop(id):
 @staff_required
 def update_stop_notes(id):
     """Update notes on a route stop."""
-    stop = RouteStop.query.get_or_404(id)
+    stop = db.get_or_404(RouteStop, id)
     stop.notes = request.form.get("notes", "").strip()
     db.session.commit()
 

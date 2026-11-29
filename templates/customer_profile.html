@@ -137,21 +137,46 @@
     </div>
 
     <!-- Balance Card -->
-    <div class="bg-panel rounded-xl shadow-sm border border-app p-5 flex flex-col" x-data="{ showPayment: false }">
-      <h3 class="text-sm font-semibold text-gray-500 uppercase tracking-wide mb-3">Balance</h3>
+    <div class="bg-panel rounded-xl shadow-sm border border-app p-5 flex flex-col" x-data="{ activeForm: null }">
+      <div class="flex items-center justify-between mb-3">
+        <h3 class="text-sm font-semibold text-gray-500 uppercase tracking-wide">Balance</h3>
+        <a href="{{ url_for('customers.statement_pdf', id=customer.id) }}" target="_blank" rel="noopener noreferrer"
+           class="inline-flex items-center gap-1 text-xs font-medium text-indigo-400 hover:text-indigo-300 transition-colors btn-press">
+          <svg aria-hidden="true" class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
+          </svg>
+          Statement PDF
+        </a>
+      </div>
       <p class="text-3xl font-bold {{ 'text-amber-400' if customer.balance and customer.balance > 0 else 'text-green-400' }} mb-4">
         {{ customer.balance|currency }}
       </p>
       <div class="mt-auto space-y-2">
-        <button type="button" @click="showPayment = !showPayment"
-                class="btn-press w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-indigo-600 text-white text-sm font-medium rounded-lg hover:bg-indigo-500 transition-colors">
-          <span aria-hidden="true" class="text-sm font-black ">$</span>
+        <button type="button" @click="activeForm = activeForm === 'payment' ? null : 'payment'"
+                class="btn-press w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-indigo-600 text-white text-sm font-medium rounded-lg hover:bg-indigo-500 transition-colors min-h-[44px]">
+          <span aria-hidden="true" class="text-sm font-black">$</span>
           Record Payment
         </button>
+        {% if current_user.can_write %}
+        <div class="grid {{ 'grid-cols-2' if current_user.is_admin else 'grid-cols-1' }} gap-2">
+          <button type="button" @click="activeForm = activeForm === 'invoice' ? null : 'invoice'"
+                  :class="activeForm === 'invoice' ? 'border-indigo-500 text-indigo-300 bg-indigo-500/10' : 'border-app text-muted hover:text-gray-200 hover:bg-panel-hover'"
+                  class="btn-press inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors min-h-[40px]">
+            + Invoice
+          </button>
+          {% if current_user.is_admin %}
+          <button type="button" @click="activeForm = activeForm === 'adjust' ? null : 'adjust'"
+                  :class="activeForm === 'adjust' ? 'border-amber-500 text-amber-300 bg-amber-500/10' : 'border-app text-muted hover:text-gray-200 hover:bg-panel-hover'"
+                  class="btn-press inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors min-h-[40px]">
+            Adjust Balance
+          </button>
+          {% endif %}
+        </div>
+        {% endif %}
       </div>
 
       <!-- Inline Payment Form -->
-      <div x-show="showPayment" x-transition class="mt-4 pt-4 border-t border-app">
+      <div x-show="activeForm === 'payment'" x-transition x-cloak class="mt-4 pt-4 border-t border-app">
         <form method="post" action="{{ url_for('customers.record_payment', id=customer.id) }}" class="space-y-3"
               x-data="{ submitting: false }" @submit="submitting = true">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -192,6 +217,79 @@
           </button>
         </form>
       </div>
+
+      <!-- Inline Add Invoice Form -->
+      {% if current_user.can_write %}
+      <div x-show="activeForm === 'invoice'" x-transition x-cloak class="mt-4 pt-4 border-t border-app">
+        <form method="post" action="{{ url_for('customers.add_invoice', id=customer.id) }}" class="space-y-3"
+              x-data="{ submitting: false }" @submit="submitting = true">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label for="inv-amount" class="block text-xs font-medium text-gray-500 mb-1">Amount ($) *</label>
+              <input type="number" id="inv-amount" name="amount" required step="0.01" min="0.01" inputmode="decimal" placeholder="0.00"
+                     class="block w-full theme-input rounded-lg text-sm min-h-[44px]">
+            </div>
+            <div>
+              <label for="inv-date" class="block text-xs font-medium text-gray-500 mb-1">Invoice Date</label>
+              <input type="date" id="inv-date" name="invoice_date" value="{{ today.isoformat() if today is defined else '' }}"
+                     class="block w-full theme-input rounded-lg text-sm min-h-[44px]">
+            </div>
+          </div>
+          <div>
+            <label for="inv-number" class="block text-xs font-medium text-gray-500 mb-1">Invoice # (optional)</label>
+            <input type="text" id="inv-number" name="invoice_number" placeholder="e.g. INV-1042"
+                   class="block w-full theme-input rounded-lg text-sm min-h-[44px]">
+          </div>
+          <div>
+            <label for="inv-desc" class="block text-xs font-medium text-gray-500 mb-1">Description</label>
+            <input type="text" id="inv-desc" name="description" placeholder="Optional details"
+                   class="block w-full theme-input rounded-lg text-sm min-h-[44px]">
+          </div>
+          <button type="submit" :disabled="submitting"
+                  class="btn-press w-full inline-flex items-center justify-center px-4 py-2.5 bg-indigo-600 text-white text-sm font-medium rounded-lg hover:bg-indigo-500 transition-colors min-h-[44px] disabled:opacity-50">
+            <span x-show="!submitting">Add Invoice</span>
+            <span x-show="submitting">Saving...</span>
+          </button>
+        </form>
+      </div>
+      {% endif %}
+
+      <!-- Inline Adjust Balance Form (Admin/Owner only) -->
+      {% if current_user.is_admin %}
+      <div x-show="activeForm === 'adjust'" x-transition x-cloak class="mt-4 pt-4 border-t border-app">
+        <form method="post" action="{{ url_for('customers.adjust_balance', id=customer.id) }}" class="space-y-3"
+              x-data="{ submitting: false }"
+              @submit="if (!confirm('Apply this balance adjustment?')) { $event.preventDefault(); return; } submitting = true">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label for="adj-direction" class="block text-xs font-medium text-gray-500 mb-1">Direction</label>
+              <select id="adj-direction" name="direction" class="block w-full theme-input rounded-lg text-sm min-h-[44px]">
+                <option value="increase">Increase (+)</option>
+                <option value="decrease">Decrease (−)</option>
+              </select>
+            </div>
+            <div>
+              <label for="adj-amount" class="block text-xs font-medium text-gray-500 mb-1">Amount ($) *</label>
+              <input type="number" id="adj-amount" name="amount" required step="0.01" min="0.01" inputmode="decimal" placeholder="0.00"
+                     class="block w-full theme-input rounded-lg text-sm min-h-[44px]">
+            </div>
+          </div>
+          <div>
+            <label for="adj-reason" class="block text-xs font-medium text-gray-500 mb-1">Reason *</label>
+            <input type="text" id="adj-reason" name="reason" required placeholder="e.g. Opening balance correction, goodwill credit"
+                   class="block w-full theme-input rounded-lg text-sm min-h-[44px]">
+          </div>
+          <p class="text-2xs text-faint">Recorded as a backdated adjustment so it won't affect dated sales/HST reports.</p>
+          <button type="submit" :disabled="submitting"
+                  class="btn-press w-full inline-flex items-center justify-center px-4 py-2.5 bg-amber-600 text-white text-sm font-medium rounded-lg hover:bg-amber-500 transition-colors min-h-[44px] disabled:opacity-50">
+            <span x-show="!submitting">Apply Adjustment</span>
+            <span x-show="submitting">Saving...</span>
+          </button>
+        </form>
+      </div>
+      {% endif %}
     </div>
   </div>
 

@@ -22,6 +22,7 @@ from app.models import (
 from app.helpers import (
     admin_required, staff_required, generate_receipt_number, generate_receipt_pdf,
     audit, safe_redirect, format_date, local_today, TZ_DISPLAY,
+    generate_report_pdf, pdf_money,
 )
 from app.recompute import (
     recompute_customer, PRE_SYSTEM_DATE, invoice_remaining_amount, payment_running_balances,
@@ -175,7 +176,7 @@ def index():
 @login_required
 def profile(id):
     """Customer detail with payment history, activity, and route history."""
-    customer = Customer.query.get_or_404(id)
+    customer = db.get_or_404(Customer, id)
 
     payments = (
         Payment.query
@@ -266,6 +267,7 @@ def profile(id):
         route_history=route_history,
         invoices=invoices,
         notes=notes,
+        today=local_today(),
     )
 
 
@@ -350,7 +352,7 @@ def new():
 @staff_required
 def edit(id):
     """Edit an existing customer."""
-    customer = Customer.query.get_or_404(id)
+    customer = db.get_or_404(Customer, id)
 
     if request.method == "POST":
         # Re-fetch with row lock for safe balance update
@@ -543,7 +545,7 @@ def record_payment(id):
 @admin_required
 def delete_payment(id, payment_id):
     """Admin-only: reverse and delete a payment."""
-    payment = Payment.query.get_or_404(payment_id)
+    payment = db.get_or_404(Payment, payment_id)
 
     if payment.customer_id != id:
         abort(404)
@@ -605,7 +607,7 @@ def delete_payment(id, payment_id):
 @admin_required
 def edit_payment(id, payment_id):
     """Owner/admin: edit a historic payment, then recompute."""
-    payment = Payment.query.get_or_404(payment_id)
+    payment = db.get_or_404(Payment, payment_id)
     if payment.customer_id != id:
         abort(404)
 
@@ -704,7 +706,7 @@ def edit_payment(id, payment_id):
 @admin_required
 def edit_invoice(id, invoice_id):
     """Owner/admin: edit a historic invoice's amount/date/description, then recompute."""
-    invoice = Invoice.query.get_or_404(invoice_id)
+    invoice = db.get_or_404(Invoice, invoice_id)
     if invoice.customer_id != id:
         abort(404)
     if invoice.status == "void":
@@ -763,7 +765,7 @@ def edit_invoice(id, invoice_id):
 @staff_required
 def toggle_status(id):
     """Toggle customer between active and inactive."""
-    customer = Customer.query.get_or_404(id)
+    customer = db.get_or_404(Customer, id)
     if customer.status not in ("active", "inactive"):
         flash("Only active or inactive customers can be toggled.", "warning")
         return redirect(url_for("customers.profile", id=customer.id))
@@ -788,7 +790,7 @@ def toggle_status(id):
 @admin_required
 def delete_customer(id):
     """Soft-delete a customer by setting status to 'deleted'."""
-    customer = Customer.query.get_or_404(id)
+    customer = db.get_or_404(Customer, id)
     old_status = customer.status
 
     customer.status = "deleted"
@@ -819,7 +821,7 @@ def delete_customer(id):
 @staff_required
 def toggle_tax_exempt(id):
     """Toggle customer tax exempt status."""
-    customer = Customer.query.get_or_404(id)
+    customer = db.get_or_404(Customer, id)
     customer.tax_exempt = not customer.tax_exempt
 
     db.session.add(ActivityLog(
@@ -847,7 +849,7 @@ def toggle_tax_exempt(id):
 @staff_required
 def add_invoice(id):
     """Add an invoice to a customer."""
-    customer = Customer.query.get_or_404(id)
+    customer = db.get_or_404(Customer, id)
 
     try:
         amount = Decimal(request.form.get("amount", "0") or "0")
@@ -937,7 +939,7 @@ def add_invoice(id):
 @admin_required
 def delete_invoice(id, invoice_id):
     """Delete an invoice and reverse the balance change."""
-    invoice = Invoice.query.get_or_404(invoice_id)
+    invoice = db.get_or_404(Invoice, invoice_id)
     if invoice.customer_id != id:
         abort(404)
 
@@ -972,7 +974,7 @@ def delete_invoice(id, invoice_id):
 @admin_required
 def void_invoice(id, invoice_id):
     """Void an invoice. Reverses balance if unpaid, marks as void."""
-    invoice = Invoice.query.get_or_404(invoice_id)
+    invoice = db.get_or_404(Invoice, invoice_id)
     if invoice.customer_id != id:
         abort(404)
     try:
@@ -1010,7 +1012,7 @@ def void_invoice(id, invoice_id):
 @staff_required
 def mark_invoice_paid(id, invoice_id):
     """Mark an invoice as paid and reduce customer balance."""
-    invoice = Invoice.query.get_or_404(invoice_id)
+    invoice = db.get_or_404(Invoice, invoice_id)
     if invoice.customer_id != id:
         abort(404)
 
@@ -1078,7 +1080,7 @@ def mark_invoice_paid(id, invoice_id):
 @staff_required
 def add_note_entry(id):
     """Add a note entry to a customer."""
-    customer = Customer.query.get_or_404(id)
+    customer = db.get_or_404(Customer, id)
     text = request.form.get("text", "").strip()
 
     if not text:
@@ -1109,7 +1111,7 @@ def add_note_entry(id):
 @staff_required
 def delete_note(id, note_id):
     """Delete a note entry."""
-    note = Note.query.get_or_404(note_id)
+    note = db.get_or_404(Note, note_id)
     if note.customer_id != id:
         abort(404)
     db.session.delete(note)
@@ -1191,10 +1193,10 @@ def invoice_pdf(id, invoice_id):
 
     from xml.sax.saxutils import escape as xml_escape
 
-    invoice = Invoice.query.get_or_404(invoice_id)
+    invoice = db.get_or_404(Invoice, invoice_id)
     if invoice.customer_id != id:
         abort(404)
-    customer = Customer.query.get_or_404(id)
+    customer = db.get_or_404(Customer, id)
 
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=letter, topMargin=0.5 * inch, bottomMargin=0.5 * inch)
@@ -1332,10 +1334,10 @@ def invoice_pdf(id, invoice_id):
 @login_required
 def payment_receipt_pdf(id, payment_id):
     """Generate a PDF receipt for a single payment."""
-    payment = Payment.query.get_or_404(payment_id)
+    payment = db.get_or_404(Payment, payment_id)
     if payment.customer_id != id:
         abort(404)
-    customer = Customer.query.get_or_404(id)
+    customer = db.get_or_404(Customer, id)
 
     pdf_bytes = generate_receipt_pdf(payment, customer)
     buf = io.BytesIO(pdf_bytes)
@@ -1344,3 +1346,132 @@ def payment_receipt_pdf(id, payment_id):
     safe_name = re.sub(r'[^\w-]', '_', customer.name)
     filename = f"{payment.receipt_number}_{safe_name}.pdf"
     return send_file(buf, mimetype="application/pdf", as_attachment=False, download_name=filename)
+
+
+# ---------------------------------------------------------------------------
+# Account Statement PDF
+# ---------------------------------------------------------------------------
+
+@bp.route("/<int:id>/statement.pdf")
+@login_required
+@staff_required
+def statement_pdf(id):
+    """Generate a branded Account Statement PDF for a customer."""
+    import re
+    from app.recompute import _as_utc, _sort_key
+
+    customer = db.get_or_404(Customer, id)
+
+    start_str = request.args.get("start_date", "").strip()
+    end_str = request.args.get("end_date", "").strip()
+    start_d = end_d = None
+    try:
+        start_d = date.fromisoformat(start_str) if start_str else None
+    except ValueError:
+        start_d = None
+    try:
+        end_d = date.fromisoformat(end_str) if end_str else None
+    except ValueError:
+        end_d = None
+    if start_d and end_d and start_d > end_d:
+        start_d, end_d = end_d, start_d
+
+    invoices = Invoice.query.filter_by(customer_id=customer.id).all()
+    payments = Payment.query.filter_by(customer_id=customer.id).all()
+
+    events = [(_as_utc(inv.invoice_date), 0, inv.id, inv) for inv in invoices if inv.status != "void"]
+    events += [(_as_utc(p.payment_date), 1, p.id, p) for p in payments]
+    events.sort(key=_sort_key)
+
+    running = Decimal("0.00")
+    opening_balance = Decimal("0.00")
+    total_billed = Decimal("0.00")
+    total_paid = Decimal("0.00")
+    rows = []
+
+    for _dt, kind, _eid, obj in events:
+        if kind == 0:
+            ev_date = obj.invoice_date
+            charge = obj.amount or Decimal("0.00")
+            running += charge
+            in_range = (start_d is None or ev_date >= start_d) and (end_d is None or ev_date <= end_d)
+            if start_d and ev_date < start_d:
+                opening_balance = running
+            elif in_range:
+                total_billed += charge
+                ref = f"#{obj.invoice_number}" if obj.invoice_number else f"Inv #{obj.id}"
+                desc = f"{ref} — {obj.description}" if obj.description else ref
+                date_label = "Opening" if ev_date == PRE_SYSTEM_DATE else ev_date.strftime("%b %d, %Y")
+                rows.append([date_label, desc, pdf_money(charge), "", pdf_money(running)])
+        else:
+            credit = obj.amount or Decimal("0.00")
+            if credit <= 0:
+                continue
+            p_dt = obj.payment_date
+            if p_dt.tzinfo is None:
+                p_dt = p_dt.replace(tzinfo=timezone.utc)
+            ev_date = PRE_SYSTEM_DATE if p_dt.date() == PRE_SYSTEM_DATE else p_dt.astimezone(TZ_DISPLAY).date()
+            running = max(running - credit, Decimal("0.00"))
+            in_range = (start_d is None or ev_date >= start_d) and (end_d is None or ev_date <= end_d)
+            if start_d and ev_date < start_d:
+                opening_balance = running
+            elif in_range:
+                total_paid += credit
+                ptype = (obj.payment_type or "cash").capitalize()
+                desc = f"Payment ({ptype}) — #{obj.receipt_number}"
+                if obj.notes:
+                    desc += f" · {obj.notes}"
+                date_label = "Adjustment" if ev_date == PRE_SYSTEM_DATE else ev_date.strftime("%b %d, %Y")
+                rows.append([date_label, desc, "", pdf_money(credit), pdf_money(running)])
+
+    if start_d and opening_balance > 0:
+        rows.insert(0, [start_d.strftime("%b %d, %Y"), "Balance Forward", "", "", pdf_money(opening_balance)])
+
+    today = local_today()
+    if start_d and end_d:
+        period_label = f"{start_d.strftime('%B %d, %Y')} – {end_d.strftime('%B %d, %Y')}"
+    elif start_d:
+        period_label = f"From {start_d.strftime('%B %d, %Y')} to {today.strftime('%B %d, %Y')}"
+    elif end_d:
+        period_label = f"Through {end_d.strftime('%B %d, %Y')}"
+    else:
+        period_label = f"Full Account History (as of {today.strftime('%B %d, %Y')})"
+
+    bill_to_parts = [customer.name]
+    if customer.address:
+        bill_to_parts.append(customer.address)
+    if customer.city:
+        bill_to_parts.append(customer.city)
+    if customer.phone:
+        bill_to_parts.append(customer.phone)
+    heading = "Account Activity — " + " · ".join(bill_to_parts)
+
+    balance_due = customer.balance or Decimal("0.00")
+    safe_name = re.sub(r"[^\w-]", "_", customer.name)
+    filename = f"statement_{safe_name}_{today.strftime('%Y%m%d')}.pdf"
+
+    return generate_report_pdf(
+        title=f"Account Statement — {customer.name}",
+        period_label=period_label,
+        generated_label=today.strftime("%B %d, %Y"),
+        summary=[
+            {"label": "Total Billed", "value": pdf_money(total_billed), "color": "ink"},
+            {"label": "Total Paid", "value": pdf_money(total_paid), "color": "green"},
+            {"label": "Balance Due", "value": pdf_money(balance_due), "color": "amber" if balance_due > 0 else "green"},
+        ],
+        sections=[{
+            "heading": heading,
+            "header": ["Date", "Description", "Charges", "Payments", "Balance"],
+            "widths": [1.0, 3.3, 1.0, 1.0, 1.0],
+            "align": ["left", "left", "right", "right", "right"],
+            "rows": rows,
+            "total": ["Total", "", pdf_money(total_billed), pdf_money(total_paid), pdf_money(balance_due)],
+            "hilite": [(4, "amber" if balance_due > 0 else "green")],
+            "empty": "No transactions in this period.",
+        }],
+        footer_note=(
+            f"Balance due: {pdf_money(balance_due)}. Please remit payment at your earliest convenience."
+            if balance_due > 0 else "Account is paid in full. Thank you for your business!"
+        ),
+        filename=filename,
+    )
