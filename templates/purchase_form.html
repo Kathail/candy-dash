@@ -101,7 +101,7 @@
           <div class="max-h-[300px] overflow-y-auto custom-scroll">
             {% for cat_name, emoji, items in catalog %}
             <div x-data="{ catOpen: false }"
-                 x-show="!q || [{% for sku, name, size in items %}'{{ name|lower }} {{ sku }}'{{ ',' if not loop.last }}{% endfor %}].some(s => s.includes(q.toLowerCase()))">
+                 x-show='!q || [{% for sku, name, size in items %}{{ (name|lower ~ " " ~ sku)|tojson }}{{ "," if not loop.last }}{% endfor %}].some(s => s.includes(q.toLowerCase()))'>
               <button type="button" @click="catOpen = !catOpen"
                       class="w-full px-4 py-2 flex items-center gap-2 text-left border-t border-gray-700/40 hover:bg-panel-hover transition-colors">
                 <span>{{ emoji }}</span>
@@ -113,19 +113,19 @@
               </button>
               <div x-show="catOpen || q" x-transition x-cloak class="divide-y divide-gray-700/30">
                 {% for sku, name, size in items %}
-                <div x-show="!q || '{{ name|lower }} {{ sku }}'.includes(q.toLowerCase())"
+                <div x-show='!q || {{ (name|lower ~ " " ~ sku)|tojson }}.includes(q.toLowerCase())'
                      :class="getQty('{{ sku }}') > 0 ? 'bg-indigo-500/10' : 'hover:bg-gray-700/30'"
                      class="flex items-center gap-2 px-4 py-1.5 transition-colors text-sm">
                   <span class="text-2xs text-gray-600 font-mono w-14 flex-shrink-0">{{ sku }}</span>
                   <span class="flex-1 text-gray-300" :class="getQty('{{ sku }}') > 0 && 'text-indigo-300'">{{ name }}</span>
                   <span class="text-2xs text-faint flex-shrink-0">{{ size }}</span>
                   <div class="flex items-center gap-1 flex-shrink-0">
-                    <button type="button" @click="decr('{{ sku }}', '{{ name }} {{ size }}')"
+                    <button type="button" @click='decr({{ sku|tojson }}, {{ (name ~ " " ~ size)|tojson }})'
                             x-show="getQty('{{ sku }}') > 0"
                             class="w-8 h-8 rounded-lg bg-panel border border-app text-gray-300 hover:bg-panel-hover text-sm font-bold flex items-center justify-center">−</button>
                     <span x-show="getQty('{{ sku }}') > 0"
                           class="text-sm font-bold text-indigo-300 w-6 text-center" x-text="getQty('{{ sku }}')"></span>
-                    <button type="button" @click="incr('{{ sku }}', '{{ name }} {{ size }}')"
+                    <button type="button" @click='incr({{ sku|tojson }}, {{ (name ~ " " ~ size)|tojson }})'
                             class="w-8 h-8 rounded-lg bg-panel border border-app text-gray-300 hover:bg-panel-hover text-sm font-bold flex items-center justify-center">+</button>
                   </div>
                 </div>

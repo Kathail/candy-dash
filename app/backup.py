@@ -100,12 +100,38 @@ def make_backup() -> bytes:
     return buf.getvalue()
 
 
+import hashlib
 import re
 
 VALID_TABLE_NAME = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 
 SNAPSHOT_DIR = Path("instance") / "backups"
 SNAPSHOT_RETENTION = 3
+MAX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024  # 64 MB decompressed zip cap (zip-bomb guard)
+
+
+def _session_epoch_file() -> Path:
+    return SNAPSHOT_DIR / ".session_epoch"
+
+
+def resolve_session_secret(base_secret: str) -> str:
+    """Derive active session secret from base_secret + persisted restore epoch (if any).
+
+    Survives Gunicorn worker recycles (--max-requests) so pre-restore session
+    cookies do not become valid again after a worker restart.
+    """
+    epoch_file = _session_epoch_file()
+    try:
+        if epoch_file.exists():
+            data = json.loads(epoch_file.read_text(encoding="utf-8"))
+            base_hash = hashlib.sha256(base_secret.encode("utf-8")).hexdigest()
+            if data.get("base_hash") == base_hash and data.get("epoch"):
+                return hashlib.sha256(
+                    f"{base_secret}:{data['epoch']}".encode("utf-8")
+                ).hexdigest()
+    except Exception:
+        pass
+    return base_secret
 
 
 class BackupError(RuntimeError):
@@ -129,7 +155,14 @@ def _read_manifest(zf: zipfile.ZipFile) -> dict:
 
 
 def _validate_zip_paths(zf: zipfile.ZipFile) -> None:
-    for name in zf.namelist():
+    total_uncompressed = 0
+    for info in zf.infolist():
+        name = info.filename
+        total_uncompressed += info.file_size
+        if total_uncompressed > MAX_UNCOMPRESSED_BYTES:
+            raise BackupError(
+                f"Backup zip exceeds maximum uncompressed size ({MAX_UNCOMPRESSED_BYTES // (1024 * 1024)} MB)"
+            )
         if name == "manifest.json":
             continue
         if not name.startswith("tables/") or "/" in name[len("tables/"):]:
@@ -285,11 +318,22 @@ def _reset_sequences(tables) -> None:
 
 
 def _invalidate_sessions() -> None:
-    """Rotate the app secret to invalidate all active session cookies."""
+    """Rotate the app secret and persist the epoch so worker restarts don't revive old sessions."""
     import secrets
     from flask import current_app
     try:
-        current_app.secret_key = secrets.token_hex(32)
+        base_secret = current_app.config.get("BASE_SECRET_KEY") or str(current_app.secret_key or "")
+        epoch = secrets.token_hex(32)
+        new_secret = hashlib.sha256(f"{base_secret}:{epoch}".encode("utf-8")).hexdigest()
+        SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
+        _session_epoch_file().write_text(
+            json.dumps({
+                "base_hash": hashlib.sha256(base_secret.encode("utf-8")).hexdigest(),
+                "epoch": epoch,
+            }),
+            encoding="utf-8",
+        )
+        current_app.secret_key = new_secret
     except RuntimeError:
         pass
 

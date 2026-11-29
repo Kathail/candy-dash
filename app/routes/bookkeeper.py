@@ -9,7 +9,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import joinedload
 
 from app import db
-from app.helpers import staff_required
+from app.helpers import staff_required, local_today, local_day_bounds
 from app.models import Customer, Payment, ActivityLog
 
 bp = Blueprint("bookkeeper", __name__, url_prefix="/books")
@@ -26,27 +26,26 @@ def before_request():
 @bp.route("/")
 def index():
     """All-in-one bookkeeper dashboard."""
-    today = date.today()
-    day_start = datetime(today.year, today.month, today.day, tzinfo=timezone.utc)
-    day_end = datetime(today.year, today.month, today.day, 23, 59, 59, 999999, tzinfo=timezone.utc)
+    today = local_today()
+    day_start, day_end = local_day_bounds(today)
 
     # --- Period selector ---
     period = request.args.get("period", "month")
     if period == "today":
-        period_start = day_start
+        period_start_date = today
         period_label = "Today"
     elif period == "week":
         dow = today.weekday()
-        monday = today - timedelta(days=dow)
-        period_start = datetime(monday.year, monday.month, monday.day, tzinfo=timezone.utc)
+        period_start_date = today - timedelta(days=dow)
         period_label = "This Week"
     elif period == "quarter":
         qm = (today.month - 1) // 3 * 3 + 1
-        period_start = datetime(today.year, qm, 1, tzinfo=timezone.utc)
+        period_start_date = date(today.year, qm, 1)
         period_label = "This Quarter"
     else:  # month
-        period_start = datetime(today.year, today.month, 1, tzinfo=timezone.utc)
+        period_start_date = date(today.year, today.month, 1)
         period_label = "This Month"
+    period_start, _ = local_day_bounds(period_start_date)
 
     # --- KPIs ---
     period_payments = (
@@ -63,11 +62,11 @@ def index():
 
     total_outstanding = float(
         db.session.query(func.coalesce(func.sum(Customer.balance), 0))
-        .filter(Customer.status.in_(("active", "inactive")), Customer.balance > 0)
+        .filter(Customer.status != "deleted", Customer.balance > 0)
         .scalar()
     )
     customers_with_balance = Customer.query.filter(
-        Customer.status == "active", Customer.balance > 0
+        Customer.status != "deleted", Customer.balance > 0
     ).count()
     active_customers = Customer.query.filter(Customer.status == "active").count()
 
@@ -98,13 +97,13 @@ def index():
     bal_page = max(1, request.args.get("bal_page", 1, type=int))
     balances_paginated = (
         Customer.query
-        .filter(Customer.status == "active", Customer.balance > 0)
+        .filter(Customer.status != "deleted", Customer.balance > 0)
         .order_by(Customer.balance.desc())
         .paginate(page=bal_page, per_page=10, error_out=False)
     )
 
     # --- Collections by city (paginated) ---
-    city_page = request.args.get("city_page", 1, type=int)
+    city_page = max(1, request.args.get("city_page", 1, type=int))
     city_per_page = 10
     city_query = (
         db.session.query(
@@ -123,7 +122,7 @@ def index():
     city_collections = city_query.offset((city_page - 1) * city_per_page).limit(city_per_page).all()
 
     # --- Recent activity (paginated) ---
-    act_page = request.args.get("act_page", 1, type=int)
+    act_page = max(1, request.args.get("act_page", 1, type=int))
     activity_paginated = (
         ActivityLog.query
         .options(joinedload(ActivityLog.customer))
@@ -134,7 +133,7 @@ def index():
     )
 
     # Date strings for export links
-    start_date = period_start.strftime("%Y-%m-%d")
+    start_date = period_start_date.isoformat()
     end_date = today.isoformat()
 
     return render_template(

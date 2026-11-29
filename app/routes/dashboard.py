@@ -9,7 +9,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import joinedload
 
 from app import db
-from app.helpers import TZ_DISPLAY
+from app.helpers import TZ_DISPLAY, local_today, local_day_bounds
 from app.models import Customer, RouteStop, Payment
 
 bp = Blueprint("dashboard", __name__, url_prefix="")
@@ -19,12 +19,10 @@ bp = Blueprint("dashboard", __name__, url_prefix="")
 @login_required
 def index():
     """Landing page with today's KPIs and quick actions."""
-    today = date.today()
+    today = local_today()
     yesterday = today - timedelta(days=1)
-    day_start = datetime(today.year, today.month, today.day, tzinfo=timezone.utc)
-    day_end = datetime(today.year, today.month, today.day, 23, 59, 59, 999999, tzinfo=timezone.utc)
-    yest_start = datetime(yesterday.year, yesterday.month, yesterday.day, tzinfo=timezone.utc)
-    yest_end = datetime(yesterday.year, yesterday.month, yesterday.day, 23, 59, 59, 999999, tzinfo=timezone.utc)
+    day_start, day_end = local_day_bounds(today)
+    yest_start, yest_end = local_day_bounds(yesterday)
 
     # Route-stop KPIs (combined into single query)
     stop_stats = db.session.query(
@@ -142,20 +140,23 @@ def index():
         .all()
     )
 
-    # Weekly collection trend (last 7 days)
+    # Weekly sales trend (last 7 local calendar days in TZ_DISPLAY)
     week_start = today - timedelta(days=6)
-    week_start_dt = datetime(week_start.year, week_start.month, week_start.day, tzinfo=timezone.utc)
+    week_start_dt, week_end_dt = local_day_bounds(week_start, today)
 
-    daily_totals_rows = (
-        db.session.query(
-            func.date(Payment.payment_date).label("pay_date"),
-            func.coalesce(func.sum(Payment.amount_sold), Decimal("0")).label("total"),
-        )
-        .filter(Payment.payment_date >= week_start_dt)
-        .group_by(func.date(Payment.payment_date))
+    recent_sales_rows = (
+        db.session.query(Payment.payment_date, Payment.amount_sold)
+        .filter(Payment.payment_date >= week_start_dt, Payment.payment_date <= week_end_dt)
         .all()
     )
-    daily_totals_map = {str(row.pay_date): float(row.total) for row in daily_totals_rows}
+    daily_totals_map = {}
+    for pay_dt, amt_sold in recent_sales_rows:
+        if not pay_dt or not amt_sold:
+            continue
+        if pay_dt.tzinfo is None:
+            pay_dt = pay_dt.replace(tzinfo=timezone.utc)
+        local_day = pay_dt.astimezone(TZ_DISPLAY).date().isoformat()
+        daily_totals_map[local_day] = daily_totals_map.get(local_day, 0.0) + float(amt_sold)
 
     week_data = []
     for i in range(6, -1, -1):
@@ -166,12 +167,14 @@ def index():
             "total": daily_totals_map.get(d.isoformat(), 0.0),
         })
 
-    # Previous-week total for WoW comparison (the 7 days before week_start)
-    prev_week_start_dt = week_start_dt - timedelta(days=7)
+    # Previous-week total for WoW comparison (the 7 local days before week_start)
+    prev_week_start_dt, prev_week_end_dt = local_day_bounds(
+        week_start - timedelta(days=7), week_start - timedelta(days=1)
+    )
     prev_week_total = float(
         db.session.query(func.coalesce(func.sum(Payment.amount_sold), Decimal("0")))
         .filter(Payment.payment_date >= prev_week_start_dt)
-        .filter(Payment.payment_date < week_start_dt)
+        .filter(Payment.payment_date <= prev_week_end_dt)
         .scalar() or 0
     )
 

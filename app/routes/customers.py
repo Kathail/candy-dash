@@ -11,12 +11,21 @@ from flask import (
 from flask_login import login_required, current_user
 
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload, selectinload
 
 from app import db, limiter
-from app.models import Customer, Payment, Invoice, InvoiceItem, Note, ActivityLog, RouteStop, VALID_CUSTOMER_STATUSES, VALID_PAYMENT_TYPES
-from app.helpers import admin_required, staff_required, generate_receipt_number, generate_receipt_pdf, audit, safe_redirect, format_date
-from app.recompute import recompute_customer, PRE_SYSTEM_DATE
+from app.models import (
+    Customer, Payment, Invoice, InvoiceItem, Note, ActivityLog, RouteStop,
+    RecurringStop, VALID_CUSTOMER_STATUSES, VALID_PAYMENT_TYPES,
+)
+from app.helpers import (
+    admin_required, staff_required, generate_receipt_number, generate_receipt_pdf,
+    audit, safe_redirect, format_date, local_today, TZ_DISPLAY,
+)
+from app.recompute import (
+    recompute_customer, PRE_SYSTEM_DATE, invoice_remaining_amount, payment_running_balances,
+)
 import logging
 
 bp = Blueprint("customers", __name__, url_prefix="/customers")
@@ -139,7 +148,7 @@ def index():
         city = c.city or "No City"
         grouped.setdefault(city, []).append(c)
 
-    today = date.today()
+    today = local_today()
     tpl_ctx = dict(
         customers=customers,
         grouped=grouped,
@@ -208,15 +217,9 @@ def profile(id):
     payment_receipt_numbers = {p.receipt_number for p in payments if p.receipt_number}
     standalone_invoices = [inv for inv in invoices if inv.invoice_number not in payment_receipt_numbers and inv.status != "void"]
 
-    # Merge into a single list sorted by date descending
-    # Compute running balance backwards from current balance (ground truth)
-    sorted_payments = sorted(payments, key=lambda p: p.payment_date, reverse=True)
-    running_bal = customer.balance
-    payment_balances = {}
-    for p in sorted_payments:
-        payment_balances[p.id] = running_bal
-        # Undo this transaction to get the balance before it
-        running_bal = running_bal - (p.amount_sold or 0) + p.amount
+    # Compute exact running balance after each payment via the recompute replay
+    # (accounts for standalone invoices, adjustments, and overpayment flooring).
+    payment_balances = payment_running_balances(customer.id)
 
     transactions = []
     for p in payments:
@@ -224,7 +227,7 @@ def profile(id):
             'type': 'payment',
             'date': p.payment_date,
             'payment': p,
-            'balance_after': payment_balances[p.id],
+            'balance_after': payment_balances.get(p.id, customer.balance),
         })
     for inv in standalone_invoices:
         if isinstance(inv.invoice_date, datetime):
@@ -272,6 +275,7 @@ def profile(id):
 
 @bp.route("/new", methods=["GET", "POST"])
 @login_required
+@staff_required
 def new():
     """Create a new customer."""
     if request.method == "POST":
@@ -289,6 +293,10 @@ def new():
             balance = Decimal(request.form.get("balance", "0") or "0")
         except (InvalidOperation, ValueError):
             flash("Invalid balance amount.", "error")
+            return render_template("customer_form.html", customer=None), 400
+
+        if balance < 0:
+            flash("Initial balance cannot be negative.", "error")
             return render_template("customer_form.html", customer=None), 400
 
         customer = Customer(
@@ -339,6 +347,7 @@ def new():
 
 @bp.route("/<int:id>/edit", methods=["GET", "POST"])
 @login_required
+@staff_required
 def edit(id):
     """Edit an existing customer."""
     customer = Customer.query.get_or_404(id)
@@ -479,7 +488,7 @@ def record_payment(id):
                 customer_id=customer.id,
                 invoice_number=receipt_number,
                 amount=amount_sold,
-                invoice_date=date.today(),
+                invoice_date=local_today(),
                 description=notes,
                 payment_type=payment_type,
                 status="unpaid",
@@ -549,6 +558,12 @@ def delete_payment(id, payment_id):
         amount_sold = payment.amount_sold or Decimal("0")
         customer_name = customer.name
 
+        # Detach any invoices FIFO-marked by this payment BEFORE deleting it;
+        # PostgreSQL enforces fk_invoices_paid_by_payment_id immediately on flush.
+        Invoice.query.filter_by(paid_by_payment_id=payment.id).update(
+            {"paid_by_payment_id": None}, synchronize_session="fetch"
+        )
+
         # Delete the auto-created sale invoice that shares this receipt number
         auto_invoice = Invoice.query.filter_by(
             customer_id=customer.id, invoice_number=receipt_number
@@ -605,6 +620,9 @@ def edit_payment(id, payment_id):
     if new_sold < 0 or new_paid < 0:
         flash("Amounts cannot be negative.", "error")
         return redirect(url_for("customers.profile", id=id))
+    if new_sold == 0 and new_paid == 0:
+        flash("Enter an amount sold or paid.", "error")
+        return redirect(url_for("customers.profile", id=id))
 
     payment_type = request.form.get("payment_type", payment.payment_type or "cash").strip()
     if payment_type not in VALID_PAYMENT_TYPES:
@@ -612,9 +630,23 @@ def edit_payment(id, payment_id):
 
     date_str = request.form.get("payment_date", "").strip()
     new_date = payment.payment_date
+    if payment.payment_date:
+        new_invoice_date = (
+            payment.payment_date.replace(tzinfo=timezone.utc).astimezone(TZ_DISPLAY).date()
+            if payment.payment_date.tzinfo is None
+            else payment.payment_date.astimezone(TZ_DISPLAY).date()
+        )
+    else:
+        new_invoice_date = local_today()
     if date_str:
         try:
-            new_date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            parsed_d = date.fromisoformat(date_str)
+            # Store local noon in TZ_DISPLAY converted to UTC so format_date()
+            # always renders the exact calendar day chosen (never the previous day).
+            new_date = datetime(
+                parsed_d.year, parsed_d.month, parsed_d.day, 12, 0, tzinfo=TZ_DISPLAY
+            ).astimezone(timezone.utc)
+            new_invoice_date = parsed_d
         except ValueError:
             flash("Invalid date.", "error")
             return redirect(url_for("customers.profile", id=id))
@@ -635,11 +667,11 @@ def edit_payment(id, payment_id):
         if new_sold > 0:
             if auto_invoice:
                 auto_invoice.amount = new_sold
-                auto_invoice.invoice_date = new_date.date()
+                auto_invoice.invoice_date = new_invoice_date
             else:
                 db.session.add(Invoice(
                     customer_id=customer.id, invoice_number=payment.receipt_number,
-                    amount=new_sold, invoice_date=new_date.date(),
+                    amount=new_sold, invoice_date=new_invoice_date,
                     description=payment.notes, payment_type=payment_type,
                     status="unpaid", created_by=current_user.id,
                 ))
@@ -760,6 +792,10 @@ def delete_customer(id):
     old_status = customer.status
 
     customer.status = "deleted"
+    # Deactivate any recurring route schedules so a deleted customer is never re-added to routes
+    RecurringStop.query.filter_by(customer_id=customer.id, is_active=True).update(
+        {"is_active": False}, synchronize_session="fetch"
+    )
 
     db.session.add(ActivityLog(
         customer_id=customer.id,
@@ -825,9 +861,9 @@ def add_invoice(id):
 
     invoice_date_str = request.form.get("invoice_date", "")
     try:
-        invoice_date = date.fromisoformat(invoice_date_str) if invoice_date_str else date.today()
+        invoice_date = date.fromisoformat(invoice_date_str) if invoice_date_str else local_today()
     except ValueError:
-        invoice_date = date.today()
+        invoice_date = local_today()
 
     invoice = Invoice(
         customer_id=customer.id,
@@ -840,9 +876,9 @@ def add_invoice(id):
         created_by=current_user.id,
     )
 
-    # Parse line items
+    # Parse line items (bounded to prevent CPU exhaustion)
     try:
-        item_count = int(request.form.get("item_count", 0) or 0)
+        item_count = max(0, min(int(request.form.get("item_count", 0) or 0), 200))
     except (ValueError, TypeError):
         item_count = 0
     items_total = Decimal("0")
@@ -882,6 +918,10 @@ def add_invoice(id):
         ))
         audit("invoice_added", f"Invoice ${amount:,.2f} for '{customer.name}'")
         db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        flash("An invoice with that invoice number already exists.", "error")
+        return redirect(url_for("customers.profile", id=id))
     except Exception:
         logging.exception("Invoice creation failed")
         db.session.rollback()
@@ -986,25 +1026,9 @@ def mark_invoice_paid(id, invoice_id):
         if pay_type not in VALID_PAYMENT_TYPES:
             pay_type = "other"
 
-        # Check if this invoice was auto-created from a payment (shares receipt number).
-        # If so, the original payment already partially reduced the balance — only the
-        # remaining unpaid portion needs to be subtracted now.
-        existing_payment = None
-        if invoice.invoice_number:
-            existing_payment = Payment.query.filter_by(
-                customer_id=customer.id, receipt_number=invoice.invoice_number
-            ).first()
-
-        if existing_payment:
-            # Auto-created invoice: the original payment paid (existing_payment.amount)
-            # toward a sale of (existing_payment.amount_sold). The unpaid remainder is
-            # already in the balance. Subtract only what hasn't been paid yet.
-            already_paid = existing_payment.amount or Decimal("0")
-            remaining = max(invoice.amount - already_paid, Decimal("0"))
-            payment_amount = remaining
-        else:
-            # Manually created invoice: full amount is in the balance
-            payment_amount = invoice.amount
+        # Derive the exact unpaid remainder on this invoice via FIFO replay so
+        # partial payments and FIFO-shifted auto-invoices charge the exact amount due.
+        payment_amount = invoice_remaining_amount(customer.id, invoice.id)
 
         # Record as a payment (only for the remaining amount)
         if payment_amount > 0:

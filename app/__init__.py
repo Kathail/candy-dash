@@ -32,6 +32,7 @@ def create_app():
 
     # Configuration
     flask_env = os.environ.get("FLASK_ENV", "production")
+    app.config["FLASK_ENV"] = flask_env
     secret_key = os.environ.get("SECRET_KEY")
     if not secret_key and flask_env != "development":
         raise RuntimeError(
@@ -42,7 +43,9 @@ def create_app():
         import secrets as _secrets
         secret_key = _secrets.token_hex(16)
         app.logger.warning("Using auto-generated SECRET_KEY — sessions won't survive restarts. Set SECRET_KEY env var.")
-    app.config["SECRET_KEY"] = secret_key
+    from app.backup import resolve_session_secret
+    app.config["BASE_SECRET_KEY"] = secret_key
+    app.config["SECRET_KEY"] = resolve_session_secret(secret_key)
 
     database_url = os.environ.get("DATABASE_URL", "sqlite:///candy_route.db")
     # Render provides postgres:// but SQLAlchemy needs postgresql://
@@ -64,10 +67,12 @@ def create_app():
     # Secure cookie settings
     app.config["REMEMBER_COOKIE_DURATION"] = timedelta(days=30)
     app.config["REMEMBER_COOKIE_SAMESITE"] = "Lax"
+    app.config["REMEMBER_COOKIE_HTTPONLY"] = True
     app.config["SESSION_COOKIE_HTTPONLY"] = True
     app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
     if flask_env != "development":
         app.config["SESSION_COOKIE_SECURE"] = True
+        app.config["REMEMBER_COOKIE_SECURE"] = True
 
     # Initialize extensions
     db.init_app(app)
@@ -116,19 +121,27 @@ def create_app():
         label = "Demo mode"
 
         # Block all writes except logout
-        if req.method in ("POST", "PUT", "DELETE") and req.endpoint not in ("auth.logout", "auth.change_password"):
-            if req.headers.get("X-Requested-With") == "XMLHttpRequest":
+        if req.method in ("POST", "PUT", "PATCH", "DELETE") and req.endpoint != "auth.logout":
+            if req.headers.get("X-Requested-With") in ("XMLHttpRequest", "fetch"):
                 return jsonify({"error": f"{label} — this action is disabled."}), 403
             flash(f"{label} — this action is disabled.", "warning")
             return redirect(safe_redirect(req.referrer))
-        # Block report exports and API access
-        blocked_prefixes = ("reports.", "api.")
-        if req.endpoint and any(req.endpoint.startswith(p) for p in blocked_prefixes):
-            if req.args.get("format") in ("csv", "xlsx", "pdf"):
-                flash("Demo mode — exports are disabled.", "warning")
-                return redirect(safe_redirect(req.referrer))
-            if req.endpoint.startswith("api."):
-                return jsonify({"error": "Demo mode — API disabled."}), 403
+        # Block exports, PDF downloads, and API access for demo users
+        if req.endpoint and req.endpoint.startswith("api."):
+            return jsonify({"error": "Demo mode — API disabled."}), 403
+        blocked_download_endpoints = {
+            "customers.invoice_pdf",
+            "customers.payment_receipt_pdf",
+            "purchases.pdf",
+            "route.receipts_zip",
+        }
+        if (
+            req.args.get("format", "").lower() in ("csv", "xlsx", "pdf")
+            or req.endpoint in blocked_download_endpoints
+            or (req.endpoint and req.endpoint.startswith("exports."))
+        ):
+            flash("Demo mode — exports are disabled.", "warning")
+            return redirect(safe_redirect(req.referrer))
 
     # Template filters
     from app.helpers import format_currency, format_date
@@ -152,8 +165,8 @@ def create_app():
             # Skip badge queries on HTMX partial requests (no nav rendered)
             if _req.headers.get("HX-Request"):
                 return {}
-            from datetime import date as _date
-            today = _date.today()
+            from app.helpers import local_today
+            today = local_today()
             result = db.session.execute(db.text(
                 "SELECT "
                 "(SELECT COUNT(*) FROM route_stops WHERE route_date = :today AND completed = false), "

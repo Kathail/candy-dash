@@ -10,9 +10,13 @@ from flask import Blueprint, flash, redirect, render_template, request, url_for,
 from flask_login import login_required, current_user
 from werkzeug.utils import secure_filename
 from sqlalchemy import func
+from sqlalchemy.orm import joinedload
 
 from app import db, limiter
-from app.helpers import admin_required, audit, sanitize_csv_value, csv_response, format_date, _CSVEcho
+from app.helpers import (
+    admin_required, audit, sanitize_csv_value, csv_response, format_date,
+    _CSVEcho, local_today,
+)
 from app.models import User, Customer, Payment, Invoice, Note, RouteStop, ActivityLog, AdminAuditLog, VALID_ROLES
 from app.recompute import recompute_customer, PRE_SYSTEM_DATE
 from flask import stream_with_context
@@ -38,7 +42,7 @@ def index():
     filter_action = request.args.get("action", "").strip()
     filter_user = request.args.get("user", "").strip()
 
-    audit_query = AdminAuditLog.query
+    audit_query = AdminAuditLog.query.options(joinedload(AdminAuditLog.user))
 
     if filter_action:
         audit_query = audit_query.filter(AdminAuditLog.action == filter_action)
@@ -331,21 +335,22 @@ def import_csv():
 
             try:
                 status = "lead" if import_as == "lead" else "active"
-                customer = Customer(
-                    name=raw_name, address=address, city=city_val, phone=phone,
-                    notes=notes, balance=Decimal("0"), status=status,
-                    lead_source=lead_source if import_as == "lead" else None,
-                )
-                db.session.add(customer)
-                db.session.flush()  # populate id so duplicate names within the CSV dedupe correctly
-                if balance > 0:
-                    db.session.add(Invoice(
-                        customer_id=customer.id, amount=balance,
-                        invoice_date=PRE_SYSTEM_DATE, status="unpaid",
-                        description="Opening balance (import)",
-                    ))
-                    db.session.flush()
-                    recompute_customer(customer.id)
+                with db.session.begin_nested():
+                    customer = Customer(
+                        name=raw_name, address=address, city=city_val, phone=phone,
+                        notes=notes, balance=Decimal("0"), status=status,
+                        lead_source=lead_source if import_as == "lead" else None,
+                    )
+                    db.session.add(customer)
+                    db.session.flush()  # populate id so duplicate names within the CSV dedupe correctly
+                    if balance > 0:
+                        db.session.add(Invoice(
+                            customer_id=customer.id, amount=balance,
+                            invoice_date=PRE_SYSTEM_DATE, status="unpaid",
+                            description="Opening balance (import)",
+                        ))
+                        db.session.flush()
+                        recompute_customer(customer.id)
                 existing_ids[norm] = customer.id
                 imported += 1
             except Exception:
@@ -380,14 +385,18 @@ def import_csv():
 @admin_required
 def backups():
     """Backup download page."""
-    today = date.today()
+    today = local_today()
     customer_count = Customer.query.count()
+    customers_with_balance = Customer.query.filter(
+        Customer.status != "deleted", Customer.balance > 0
+    ).count()
     payment_count = Payment.query.count()
     stop_count = RouteStop.query.count()
     return render_template(
         "admin/backups.html",
         today=today,
         customer_count=customer_count,
+        customers_with_balance=customers_with_balance,
         payment_count=payment_count,
         stop_count=stop_count,
     )
@@ -485,7 +494,7 @@ def backup_customers():
     return csv_response(
         rows(),
         ["id", "name", "address", "city", "phone", "balance", "status", "tax_exempt", "lead_source", "created_at", "updated_at"],
-        f"customers_{date.today().isoformat()}.csv",
+        f"customers_{local_today().isoformat()}.csv",
     )
 
 
@@ -513,7 +522,7 @@ def backup_payments():
     return csv_response(
         rows(),
         ["id", "customer", "city", "amount_paid", "amount_sold", "date", "receipt", "previous_balance", "notes", "recorded_by"],
-        f"payments_{date.today().isoformat()}.csv",
+        f"payments_{local_today().isoformat()}.csv",
     )
 
 
@@ -533,7 +542,7 @@ def backup_balances():
     return csv_response(
         rows(),
         ["name", "city", "phone", "balance", "tax_exempt"],
-        f"balances_{date.today().isoformat()}.csv",
+        f"balances_{local_today().isoformat()}.csv",
     )
 
 
@@ -559,7 +568,7 @@ def backup_routes():
     return csv_response(
         rows(),
         ["date", "customer", "city", "sequence", "completed", "completed_at", "notes"],
-        f"routes_{date.today().isoformat()}.csv",
+        f"routes_{local_today().isoformat()}.csv",
     )
 
 
@@ -657,7 +666,7 @@ def backup_full():
     return Response(
         stream_with_context(generate()),
         mimetype="text/csv",
-        headers={"Content-Disposition": f"attachment; filename=candy_dash_backup_{date.today().isoformat()}.csv"},
+        headers={"Content-Disposition": f"attachment; filename=candy_dash_backup_{local_today().isoformat()}.csv"},
     )
 
 
@@ -683,7 +692,7 @@ def backup_invoices():
     return csv_response(
         rows(),
         ["id", "customer", "city", "amount", "invoice_number", "date", "description", "status"],
-        f"invoices_{date.today().isoformat()}.csv",
+        f"invoices_{local_today().isoformat()}.csv",
     )
 
 
@@ -704,5 +713,5 @@ def backup_notes():
     return csv_response(
         rows(),
         ["customer", "note", "author", "date"],
-        f"notes_{date.today().isoformat()}.csv",
+        f"notes_{local_today().isoformat()}.csv",
     )

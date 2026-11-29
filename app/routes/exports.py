@@ -1,10 +1,11 @@
-"""Export routes for customers, payments, and route history (admin only)."""
+"""Export routes for customers, payments, and route history (staff only; blocks demo)."""
 
+from datetime import timezone
 from flask import Blueprint, request
 from flask_login import login_required
 
 from app import db
-from app.helpers import admin_required, export_response, parse_date_range_optional, format_date
+from app.helpers import staff_required, export_response, parse_date_range_optional, format_date
 from app.models import Customer, Invoice, Payment, RouteStop, User
 
 
@@ -26,14 +27,14 @@ bp = Blueprint("exports", __name__, url_prefix="/exports")
 
 @bp.before_request
 @login_required
-@admin_required
+@staff_required
 def before_request():
-    """Require login and admin role for all export routes."""
+    """Require login and staff role (owner/admin/bookkeeper) for all export routes."""
     pass
 
 
 @bp.route("/customers")
-@admin_required
+@staff_required
 def customers():
     """Export all customers."""
     fmt = request.args.get("format", "csv").lower()
@@ -64,7 +65,7 @@ def customers():
 
 
 @bp.route("/payments")
-@admin_required
+@staff_required
 def payments():
     """Export payments, optionally filtered by date range."""
     fmt = request.args.get("format", "csv").lower()
@@ -82,9 +83,9 @@ def payments():
     )
 
     if start:
-        query = query.filter(Payment.payment_date >= start)
+        query = query.filter(Payment.payment_date >= start.astimezone(timezone.utc))
     if end:
-        query = query.filter(Payment.payment_date <= end)
+        query = query.filter(Payment.payment_date <= end.astimezone(timezone.utc))
 
     q = query.yield_per(500)
 
@@ -112,7 +113,7 @@ def payments():
 
 
 @bp.route("/route-history")
-@admin_required
+@staff_required
 def route_history():
     """Export route stops, optionally filtered by date range."""
     fmt = request.args.get("format", "csv").lower()
@@ -161,7 +162,7 @@ def route_history():
 
 
 @bp.route("/invoices")
-@admin_required
+@staff_required
 def invoices():
     """Export invoices, optionally filtered by date range."""
     fmt = request.args.get("format", "csv").lower()

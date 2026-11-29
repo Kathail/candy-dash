@@ -241,7 +241,7 @@
 
             {# Toast container #}
             <div id="toast-container" class="fixed top-28 lg:top-16 right-4 z-[60] flex flex-col gap-2 w-80 max-w-[calc(100vw-2rem)]"
-                 x-data="toastManager()" x-init="init()">
+                 x-data="toastManager()">
                 <template x-for="toast in toasts" :key="toast.id">
                     <div x-show="toast.show"
                          x-transition:enter="transition ease-out duration-300"
@@ -280,7 +280,7 @@
                         <a href="{{ url_for('admin.backups') }}" class="hover:text-gray-100 transition-colors">Backups</a>
                         <span class="text-gray-700">·</span>
                         {% endif %}
-                        <a href="{{ url_for('public.index', preview=1) }}" target="_blank" class="hover:text-gray-100 transition-colors">Website</a>
+                        <a href="{{ url_for('public.index', preview=1) }}" target="_blank" rel="noopener noreferrer" class="hover:text-gray-100 transition-colors">Website</a>
                         <span class="text-gray-700">·</span>
                         <span class="text-faint">© 2026 Northern Sweet Supply</span>
                     </div>

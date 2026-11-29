@@ -334,7 +334,7 @@ document.addEventListener('DOMContentLoaded', scrollToNext);
 // After stop completion, reload to update totals then scroll to next
 document.body.addEventListener('stopCompleted', function() {
   setTimeout(function() {
-    fetch(window.location.href, {headers: {'HX-Request': 'false'}})
+    fetch(window.location.href)
       .then(r => r.text())
       .then(html => {
         const parser = new DOMParser();

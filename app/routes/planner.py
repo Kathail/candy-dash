@@ -10,23 +10,29 @@ from sqlalchemy import func
 from sqlalchemy.orm import joinedload
 
 from app import db
-from app.helpers import staff_required
+from app.helpers import staff_required, local_today
 from app.models import Customer, RouteStop, RecurringStop, RecurringSkip
 
 bp = Blueprint("planner", __name__, url_prefix="/planner")
 
 
 def _auto_populate_recurring(target_date):
-    """Create RouteStops from active recurring schedules for target_date."""
+    """Create RouteStops from active recurring schedules for active customers."""
     existing_ids = {
         s.customer_id
         for s in RouteStop.query.filter(RouteStop.route_date == target_date).all()
     }
 
-    recurring = RecurringStop.query.filter(
-        RecurringStop.is_active.is_(True),
-        RecurringStop.start_date <= target_date,
-    ).all()
+    recurring = (
+        RecurringStop.query
+        .join(Customer, RecurringStop.customer_id == Customer.id)
+        .filter(
+            RecurringStop.is_active.is_(True),
+            RecurringStop.start_date <= target_date,
+            Customer.status == "active",
+        )
+        .all()
+    )
 
     matching = [r for r in recurring if r.matches(target_date) and r.customer_id not in existing_ids]
     if not matching:
@@ -74,12 +80,13 @@ def index():
         try:
             selected_date = date.fromisoformat(date_param)
         except ValueError:
-            selected_date = date.today()
+            selected_date = local_today()
     else:
-        selected_date = date.today()
+        selected_date = local_today()
 
-    # Auto-populate from recurring schedules
-    _auto_populate_recurring(selected_date)
+    # Auto-populate from recurring schedules (never mutate DB for demo users)
+    if not current_user.is_demo:
+        _auto_populate_recurring(selected_date)
 
     stops = (
         RouteStop.query
@@ -132,12 +139,12 @@ def index():
         for c in customers
     ]
 
-    # Active recurring schedules
+    # Active recurring schedules (active customers only)
     recurring_stops = (
         RecurringStop.query
         .options(joinedload(RecurringStop.customer))
         .join(Customer)
-        .filter(RecurringStop.is_active.is_(True))
+        .filter(RecurringStop.is_active.is_(True), Customer.status == "active")
         .order_by(Customer.name)
         .all()
     )
@@ -192,6 +199,11 @@ def add_stop():
         return redirect(url_for("planner.index"))
 
     customer = Customer.query.get_or_404(customer_id)
+    if customer.status == "deleted":
+        if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+            return jsonify({"error": "Cannot add a deleted customer to a route."}), 400
+        flash("Cannot add a deleted customer to a route.", "error")
+        return redirect(url_for("planner.index", date=route_date.isoformat()))
 
     # Prevent duplicate stops on the same date
     existing = RouteStop.query.filter_by(customer_id=customer_id, route_date=route_date).first()
@@ -391,8 +403,9 @@ def recurring_list():
     """Return all active recurring schedules as JSON."""
     recurring = (
         RecurringStop.query
+        .options(joinedload(RecurringStop.customer))
         .join(Customer)
-        .filter(RecurringStop.is_active.is_(True))
+        .filter(RecurringStop.is_active.is_(True), Customer.status == "active")
         .order_by(Customer.name)
         .all()
     )
@@ -432,6 +445,8 @@ def recurring_add():
         return jsonify({"error": "Invalid start_date."}), 400
 
     customer = Customer.query.get_or_404(customer_id)
+    if customer.status == "deleted":
+        return jsonify({"error": "Cannot schedule a deleted customer."}), 400
 
     # Check for existing active schedule for this customer
     existing = RecurringStop.query.filter_by(
@@ -485,7 +500,7 @@ def recurring_delete(id):
 @login_required
 def all_stops():
     """Return JSON of stop counts per date for calendar rendering."""
-    cutoff = date.today() - timedelta(days=90)
+    cutoff = local_today() - timedelta(days=90)
     rows = (
         db.session.query(
             RouteStop.route_date,

@@ -27,7 +27,7 @@
 
   {# -- Catalog -- #}
   {% for cat_name, emoji, items in catalog %}
-  <div x-show="!category || category === '{{ cat_name }}'" x-data="{ open: !!search }" class="animate-fade-in-up">
+  <div x-show='!category || category === {{ cat_name|tojson }}' x-data="{ open: !!search }" class="animate-fade-in-up">
     <div class="bg-panel rounded-xl border border-app overflow-hidden">
       <button @click="open = !open" class="w-full px-4 py-2.5 flex items-center gap-2 hover:bg-panel-hover transition-colors text-left">
         <span>{{ emoji }}</span>
@@ -40,7 +40,7 @@
       <div x-show="open || search" x-transition x-cloak class="divide-y divide-gray-700/40 border-t border-gray-700/60">
         {% for sku, name, size in items %}
         <div class="flex items-center gap-3 px-4 py-2 min-h-[40px]"
-             x-show="!search || '{{ name|lower }} {{ sku }}'.includes(search.toLowerCase())">
+             x-show='!search || {{ (name|lower ~ " " ~ sku)|tojson }}.includes(search.toLowerCase())'>
           <span class="text-2xs text-gray-600 font-mono w-14 flex-shrink-0">{{ sku }}</span>
           <span class="text-sm text-gray-200 flex-1">{{ name }}</span>
           <span class="text-2xs text-faint flex-shrink-0">{{ size }}</span>

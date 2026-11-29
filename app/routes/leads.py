@@ -8,7 +8,7 @@ from flask import Blueprint, flash, redirect, render_template, request, url_for
 from flask_login import login_required, current_user
 
 from app import db
-from app.helpers import admin_required, staff_required
+from app.helpers import admin_required, staff_required, local_today
 from app.models import Customer, ActivityLog
 import logging
 
@@ -103,7 +103,6 @@ def index():
     )
     cities = [c[0] for c in cities]
 
-    from datetime import date
     return render_template(
         "leads.html",
         leads=leads,
@@ -114,7 +113,7 @@ def index():
         lead_source_filter=lead_source_filter,
         city_filter=city_filter,
         q=q,
-        today=date.today(),
+        today=local_today(),
         pagination=pagination,
     )
 
@@ -240,12 +239,12 @@ def import_csv():
         stream = io.TextIOWrapper(csv_file.stream, encoding="utf-8-sig")
         reader = csv.DictReader(stream)
 
-        # Build set of existing lead names for duplicate detection.
-        # Column-only + yield_per keeps this light even on 10k+ leads.
+        # Build set of all existing non-deleted customer/lead names so already-converted
+        # customers are not re-imported as duplicate leads.
         existing_names = {
             re.sub(r"\s+", " ", name.strip().lower())
             for (name,) in db.session.query(Customer.name)
-                .filter(Customer.status == "lead").yield_per(1000)
+                .filter(Customer.status != "deleted").yield_per(1000)
         }
 
         # Flexible column mapping

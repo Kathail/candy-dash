@@ -27,6 +27,24 @@ COMPANY_HST_NUMBER = os.environ.get("COMPANY_HST_NUMBER")  # e.g. "12345 6789 RT
 COMPANY_ADDRESS = os.environ.get("COMPANY_ADDRESS")        # optional, one line
 
 
+def local_today():
+    """Return today's calendar date in the business display timezone (TZ_DISPLAY)."""
+    return datetime.now(TZ_DISPLAY).date()
+
+
+def local_day_bounds(start_d, end_d=None):
+    """Return (start_utc, end_utc) covering [start_d, end_d] in TZ_DISPLAY.
+
+    Payment.payment_date is stored in UTC, so local calendar day queries must
+    convert local midnight..23:59:59.999999 into UTC before filtering.
+    """
+    if end_d is None:
+        end_d = start_d
+    start_local = datetime(start_d.year, start_d.month, start_d.day, 0, 0, 0, 0, tzinfo=TZ_DISPLAY)
+    end_local = datetime(end_d.year, end_d.month, end_d.day, 23, 59, 59, 999999, tzinfo=TZ_DISPLAY)
+    return start_local.astimezone(timezone.utc), end_local.astimezone(timezone.utc)
+
+
 def sanitize_csv_value(val):
     """Prevent CSV formula injection by prefixing dangerous characters."""
     if isinstance(val, str) and val and val[0] in ("=", "+", "-", "@", "\t", "\r"):
@@ -47,7 +65,7 @@ def admin_required(f):
 
 
 def staff_required(f):
-    """Decorator that requires admin or owner role (blocks demo users)."""
+    """Decorator that allows staff roles (owner, admin, bookkeeper) and blocks demo users."""
     @wraps(f)
     def decorated_function(*args, **kwargs):
         if not current_user.is_authenticated or current_user.is_demo:
@@ -75,7 +93,10 @@ def audit(action, details="", user_id=None):
 def safe_redirect(target):
     """Validate redirect URL to prevent open redirect attacks."""
     default = url_for("dashboard.index")
-    if not target:
+    if not target or not isinstance(target, str):
+        return default
+    # Reject backslashes and control characters (browsers normalize '\\evil.com' to '//evil.com')
+    if "\\" in target or any(ord(ch) < 32 for ch in target):
         return default
     ref_url = urlparse(request.host_url)
     test_url = urlparse(urljoin(request.host_url, target))
@@ -97,7 +118,7 @@ def get_needs_attention(limit=5, min_days=30, stale_first=False):
     from app import db
     from app.models import Customer, RouteStop
 
-    today = date.today()
+    today = local_today()
     subq = (
         db.session.query(
             RouteStop.customer_id,
@@ -186,34 +207,40 @@ def csv_response(rows, headers, filename):
 def parse_date_range(max_days=366):
     """Parse start_date and end_date from query params with validation.
 
-    Enforces start <= end, caps range at max_days, and prevents future end dates.
-    Returns (start, end) as timezone-aware datetimes.
+    Enforces start <= end, caps range at max_days, and prevents future dates.
+    Returns (start, end) as TZ_DISPLAY-aware datetimes so .date() and .strftime()
+    match the user's calendar dates; convert via .astimezone(timezone.utc) when
+    comparing against UTC DateTime columns.
     """
     from datetime import timedelta
 
     start_str = request.args.get("start_date", "")
     end_str = request.args.get("end_date", "")
+    now = datetime.now(TZ_DISPLAY)
+    today = now.date()
 
     try:
-        start = datetime.strptime(start_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        start = datetime.strptime(start_str, "%Y-%m-%d").replace(tzinfo=TZ_DISPLAY)
     except (ValueError, TypeError):
-        today = date.today()
-        start = datetime(today.year, today.month, 1, tzinfo=timezone.utc)
+        start = datetime(today.year, today.month, 1, tzinfo=TZ_DISPLAY)
 
     try:
         end = datetime.strptime(end_str, "%Y-%m-%d").replace(
-            hour=23, minute=59, second=59, microsecond=999999, tzinfo=timezone.utc
+            hour=23, minute=59, second=59, microsecond=999999, tzinfo=TZ_DISPLAY
         )
     except (ValueError, TypeError):
-        end = datetime.now(timezone.utc)
+        end = now
 
-    now = datetime.now(timezone.utc)
+    if start > now:
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     if end > now:
         end = now
 
     if start > end:
         start, end = end.replace(hour=0, minute=0, second=0, microsecond=0), \
                      start.replace(hour=23, minute=59, second=59, microsecond=999999)
+        if end > now:
+            end = now
 
     max_start = end - timedelta(days=max_days)
     if start < max_start:
@@ -225,22 +252,26 @@ def parse_date_range(max_days=366):
 def parse_date_range_optional():
     """Parse optional start_date and end_date from query params.
 
-    Returns (start, end) where either may be None if not provided.
+    Returns (start, end) in TZ_DISPLAY where either may be None if not provided.
     """
     start_str = request.args.get("start_date", "")
     end_str = request.args.get("end_date", "")
 
     try:
-        start = datetime.strptime(start_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        start = datetime.strptime(start_str, "%Y-%m-%d").replace(tzinfo=TZ_DISPLAY)
     except (ValueError, TypeError):
         start = None
 
     try:
         end = datetime.strptime(end_str, "%Y-%m-%d").replace(
-            hour=23, minute=59, second=59, microsecond=999999, tzinfo=timezone.utc
+            hour=23, minute=59, second=59, microsecond=999999, tzinfo=TZ_DISPLAY
         )
     except (ValueError, TypeError):
         end = None
+
+    if start and end and start > end:
+        start, end = end.replace(hour=0, minute=0, second=0, microsecond=0), \
+                     start.replace(hour=23, minute=59, second=59, microsecond=999999)
 
     return start, end
 
@@ -460,9 +491,10 @@ def pdf_table_response(rows, headers, filename, title=None):
     styles = getSampleStyleSheet()
     elements = []
 
+    from xml.sax.saxutils import escape as _xml_escape
     if title:
         title_style = ParagraphStyle("TableTitle", parent=styles["Heading1"], fontSize=16, alignment=1)
-        elements.append(Paragraph(title, title_style))
+        elements.append(Paragraph(_xml_escape(str(title)), title_style))
         elements.append(Spacer(1, 0.3 * inch))
 
     # Cell style for word-wrapping
@@ -473,14 +505,13 @@ def pdf_table_response(rows, headers, filename, title=None):
     # Build table data with Paragraph-wrapped cells for word-wrapping.
     # Track raw string lengths as we go so we can size columns without
     # re-iterating `rows` (which may be a generator that's now exhausted).
-    from xml.sax.saxutils import escape as _xml_escape
     table_data = [[Paragraph(_xml_escape(str(h)), header_style) for h in headers]]
     col_max_len = [len(str(h)) for h in headers]
     sample_cap = 50  # only sample first 50 rows for width calc
     for idx, row in enumerate(rows):
         cells = []
         for col_idx, cell in enumerate(row):
-            text = str(sanitize_csv_value(cell))
+            text = "" if cell is None else str(cell)
             cells.append(Paragraph(_xml_escape(text), cell_style))
             if idx < sample_cap and col_idx < ncols:
                 col_max_len[col_idx] = max(col_max_len[col_idx], len(text))
@@ -532,52 +563,50 @@ def export_response(rows, headers, filename_base, fmt="csv", title=None):
 def generate_receipt_number(payment_date=None):
     """Generate a unique invoice number in format INV-YYYYMMDD-XXXX.
 
-    Uses SELECT ... FOR UPDATE to lock concurrent access and reads
-    both committed and unflushed session objects for sequence.
-    Falls back to UUID suffix if collisions occur.
+    Scans existing receipts with today's prefix (ignoring non-numeric UUID
+    fallback suffixes so they never poison sequence numbering) and checks
+    unflushed session objects. Falls back to UUID suffix on collision.
     """
     import uuid
     from app.models import Payment
     from app import db
 
     if payment_date is None:
-        payment_date = datetime.now(timezone.utc)
+        payment_date = datetime.now(TZ_DISPLAY)
 
     date_str = payment_date.strftime("%Y%m%d")
     prefix = f"INV-{date_str}-"
 
-    last = (
-        Payment.query
+    existing_numbers = (
+        db.session.query(Payment.receipt_number)
         .filter(Payment.receipt_number.like(f"{prefix}%"))
-        .order_by(Payment.receipt_number.desc())
-        .with_for_update()
-        .first()
+        .all()
     )
 
-    if last and last.receipt_number.startswith(prefix):
-        try:
-            seq = int(last.receipt_number[len(prefix):]) + 1
-        except ValueError:
-            seq = 1
-    else:
-        seq = 1
+    max_seq = 0
+    existing_set = set()
+    for (num,) in existing_numbers:
+        if not num:
+            continue
+        existing_set.add(num)
+        suffix = num[len(prefix):]
+        if suffix.isdigit():
+            max_seq = max(max_seq, int(suffix))
 
     # Also check unflushed session objects for higher sequences
     for obj in db.session.new:
-        if isinstance(obj, Payment) and hasattr(obj, 'receipt_number') and obj.receipt_number:
-            if obj.receipt_number.startswith(prefix):
-                try:
-                    pending_seq = int(obj.receipt_number[len(prefix):]) + 1
-                    seq = max(seq, pending_seq)
-                except ValueError:
-                    pass
+        if isinstance(obj, Payment) and getattr(obj, "receipt_number", None):
+            num = obj.receipt_number
+            if num.startswith(prefix):
+                existing_set.add(num)
+                suffix = num[len(prefix):]
+                if suffix.isdigit():
+                    max_seq = max(max_seq, int(suffix))
 
+    seq = max_seq + 1
     candidate = f"{prefix}{seq:04d}"
 
-    # Check if candidate already exists (race condition safety)
-    existing = Payment.query.filter_by(receipt_number=candidate).first()
-    if existing:
-        # Use UUID fallback to guarantee uniqueness
+    if candidate in existing_set or Payment.query.filter_by(receipt_number=candidate).first():
         fallback = uuid.uuid4().hex[:6].upper()
         candidate = f"{prefix}{fallback}"
 
@@ -746,9 +775,9 @@ def generate_report_pdf(*, title, period_label, generated_label, sections,
             elements.append(Spacer(1, 6))
         except Exception:
             pass
-    elements.append(Paragraph(COMPANY_NAME, company_style))
+    elements.append(Paragraph(xml_escape(COMPANY_NAME), company_style))
     elements.append(Paragraph(xml_escape(title), title_style))
-    meta = f"Reporting period: {period_label}<br/>Generated {generated_label}"
+    meta = f"Reporting period: {xml_escape(period_label)}<br/>Generated {xml_escape(generated_label)}"
     if COMPANY_ADDRESS:
         meta = f"{xml_escape(COMPANY_ADDRESS)}<br/>" + meta
     if COMPANY_HST_NUMBER:
@@ -785,10 +814,10 @@ def generate_report_pdf(*, title, period_label, generated_label, sections,
     for si, sec in enumerate(sections):
         if si > 0:
             elements.append(Spacer(1, 0.25 * inch))
-        elements.append(Paragraph(sec["heading"], section_style))
+        elements.append(Paragraph(xml_escape(sec["heading"]), section_style))
         rows = sec.get("rows") or []
         if not rows:
-            elements.append(Paragraph(sec.get("empty", "No data for this period."), empty_style))
+            elements.append(Paragraph(xml_escape(sec.get("empty", "No data for this period.")), empty_style))
             continue
         header = sec["header"]
         align = sec.get("align") or (["left"] + ["right"] * (len(header) - 1))
@@ -829,7 +858,7 @@ def generate_report_pdf(*, title, period_label, generated_label, sections,
 
     if footer_note:
         elements.append(Spacer(1, 0.3 * inch))
-        elements.append(Paragraph(footer_note, footer_style))
+        elements.append(Paragraph(xml_escape(footer_note), footer_style))
 
     doc.build(elements)
     buf.seek(0)

@@ -6,28 +6,27 @@ insert one backdated balancing row dated before their earliest transaction
 negative gap. No schema change.
 """
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timezone
 from decimal import Decimal
+import uuid
 
 from app import db
 from app.models import Customer, Invoice, Payment
-from app.recompute import recompute_customer
+from app.recompute import PRE_SYSTEM_DATE, recompute_customer
 
 
-def _earliest_date(customer_id):
-    inv_dates = [i.invoice_date for i in
-                 Invoice.query.filter_by(customer_id=customer_id).all()]
-    pay_dates = [p.payment_date.date() if hasattr(p.payment_date, "date") else p.payment_date
-                 for p in Payment.query.filter_by(customer_id=customer_id).all()]
-    all_dates = [d for d in inv_dates + pay_dates if d is not None]
-    return (min(all_dates) - timedelta(days=1)) if all_dates else date(2000, 1, 1)
+def _recon_receipt_number(customer_id):
+    base = f"RECON-{customer_id}"
+    if not Payment.query.filter_by(receipt_number=base).first():
+        return base
+    return f"RECON-{customer_id}-{uuid.uuid4().hex[:6].upper()}"
 
 
 def reconcile_balances(apply=False):
     rows = []
     for c in Customer.query.all():
         stored = c.balance or Decimal("0")
-        # Recompute mutates objects; do it on a copy of intent only when applying.
+        # Recompute mutates objects; discard mutations on dry run via rollback below.
         recomputed = recompute_customer(c.id)
         gap = (stored - recomputed).quantize(Decimal("0.01"))
         if gap == Decimal("0"):
@@ -40,18 +39,25 @@ def reconcile_balances(apply=False):
             "gap": gap, "action": action,
         })
         if apply:
-            backdate = _earliest_date(c.id)
+            # Always backdate to PRE_SYSTEM_DATE (2000-01-01):
+            # - Keeps opening invoices outside every active sales/HST report window.
+            # - Triggers recompute._sort_key's sentinel so negative-gap credit
+            #   payments sort to the end and actually absorb against open invoices.
             if gap > 0:
                 db.session.add(Invoice(
-                    customer_id=c.id, amount=gap, invoice_date=backdate,
+                    customer_id=c.id, amount=gap, invoice_date=PRE_SYSTEM_DATE,
                     status="unpaid", description="Opening balance (reconciliation)",
                 ))
             else:
                 db.session.add(Payment(
                     customer_id=c.id, amount=-gap, amount_sold=Decimal("0"),
                     payment_type="other",
-                    payment_date=datetime(backdate.year, backdate.month, backdate.day, tzinfo=timezone.utc),
-                    receipt_number=f"RECON-{c.id}", previous_balance=recomputed,
+                    payment_date=datetime(
+                        PRE_SYSTEM_DATE.year, PRE_SYSTEM_DATE.month, PRE_SYSTEM_DATE.day,
+                        tzinfo=timezone.utc,
+                    ),
+                    receipt_number=_recon_receipt_number(c.id),
+                    previous_balance=recomputed,
                     notes="Balance reconciliation",
                 ))
             db.session.flush()

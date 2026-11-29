@@ -82,13 +82,12 @@
         </svg>
         Done
       </button>
-      {% if stop.customer.balance and stop.customer.balance > 0 %}
       <button @click="showPay = !showPay"
               :class="showPay ? 'bg-green-700 ring-2 ring-green-500/50' : 'bg-green-600 hover:bg-green-500'"
               class="flex-1 inline-flex items-center justify-center gap-2 px-3 py-2.5 text-white text-sm font-semibold rounded-xl transition-colors min-h-[44px] btn-press">
-        Pay {{ stop.customer.balance|currency }}
+        <span aria-hidden="true" class="text-sm font-black">$</span>
+        {% if stop.customer.balance and stop.customer.balance > 0 %}Pay {{ stop.customer.balance|currency }}{% else %}Sell{% endif %}
       </button>
-      {% endif %}
       <form method="POST" action="{{ url_for('planner.remove_stop', id=stop.id) }}"
             onsubmit="return confirm('Remove this stop?')">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

@@ -8,7 +8,7 @@ from flask_login import login_required
 from sqlalchemy.orm import joinedload
 
 from app import db
-from app.helpers import staff_required, format_date
+from app.helpers import staff_required, format_date, local_today
 from app.models import Customer, Payment, RouteStop
 
 bp = Blueprint("api", __name__, url_prefix="/api")
@@ -31,8 +31,8 @@ def customer_search():
 
     results = []
 
-    # Search receipts if query looks like a receipt number
-    if q.upper().startswith("RCP") or q.isdigit():
+    # Search receipts if query looks like a receipt/invoice number
+    if q.upper().startswith(("INV", "RCP")) or q.isdigit():
         payments = (
             Payment.query
             .options(joinedload(Payment.customer))
@@ -51,13 +51,16 @@ def customer_search():
                 "date": format_date(p.payment_date),
             })
 
-    # Always search customers by name or customer code
+    # Always search non-deleted customers by name or customer code
     customers = (
         Customer.query
-        .filter(db.or_(
-            Customer.name.ilike(f"%{q}%"),
-            Customer.customer_code.ilike(f"%{q}%"),
-        ))
+        .filter(
+            Customer.status != "deleted",
+            db.or_(
+                Customer.name.ilike(f"%{q}%"),
+                Customer.customer_code.ilike(f"%{q}%"),
+            ),
+        )
         .order_by(Customer.name)
         .limit(20)
         .all()
@@ -79,7 +82,7 @@ def customer_search():
 @bp.route("/route/today")
 def route_today():
     """Full route data for today as JSON."""
-    today = date.today()
+    today = local_today()
 
     stops = (
         RouteStop.query

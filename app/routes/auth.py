@@ -7,7 +7,7 @@ from flask_login import current_user, login_required, login_user, logout_user
 from sqlalchemy import func
 
 from app import db, limiter
-from app.helpers import safe_redirect, audit
+from app.helpers import safe_redirect, audit, staff_required
 from app.models import User, Payment, RouteStop
 
 bp = Blueprint("auth", __name__, url_prefix="")
@@ -104,6 +104,7 @@ def profile():
 
 @bp.route("/change-password", methods=["GET", "POST"])
 @login_required
+@staff_required
 @limiter.limit("5 per minute", methods=["POST"])
 def change_password():
     """Allow the logged-in user to change their own password."""

@@ -8,6 +8,7 @@ from flask_login import login_required
 from sqlalchemy import func, extract, case
 
 from app import db
+from app.helpers import local_today
 from app.models import Customer, Payment, RouteStop, ActivityLog, Purchase
 
 bp = Blueprint("analytics", __name__, url_prefix="/analytics")
@@ -23,7 +24,7 @@ def before_request():
 @bp.route("/")
 def index():
     """Analytics dashboard with charts data."""
-    today = date.today()
+    today = local_today()
 
     months = request.args.get("months", 12, type=int)
     months = max(1, min(months, 24))
@@ -159,7 +160,7 @@ def index():
     # --- Active customer count per city (for city leaderboard) ---
     city_customer_counts = dict(
         db.session.query(Customer.city, func.count(Customer.id))
-        .filter(Customer.status != "deleted")
+        .filter(Customer.status == "active")
         .group_by(Customer.city)
         .all()
     )
@@ -178,28 +179,22 @@ def index():
         for row in collections_by_city
     ]
 
-    # --- Route efficiency: completed / total stops by week ---
+    # --- Route efficiency: completed / total stops in period ---
+    # Single aggregate works on both PostgreSQL and SQLite (avoids PG-only extract("week")).
     efficiency_weeks = max(8, months * 4)
     efficiency_start = today - timedelta(weeks=efficiency_weeks)
-    weekly_efficiency = (
+    eff_row = (
         db.session.query(
-            extract("year", RouteStop.route_date).label("yr"),
-            extract("week", RouteStop.route_date).label("wk"),
             func.count(RouteStop.id).label("total"),
-            func.sum(
-                case((RouteStop.completed.is_(True), 1), else_=0)
+            func.coalesce(
+                func.sum(case((RouteStop.completed.is_(True), 1), else_=0)), 0
             ).label("completed"),
         )
         .filter(RouteStop.route_date >= efficiency_start)
-        .group_by("yr", "wk")
-        .order_by("yr", "wk")
-        .all()
+        .one()
     )
-
-    # Only the totals are needed (for completion_rate KPI). Per-week labels/pct
-    # were used by a chart that's been removed.
-    efficiency_total = [row.total for row in weekly_efficiency]
-    efficiency_completed = [int(row.completed) for row in weekly_efficiency]
+    total_stops = eff_row.total or 0
+    completed_stops = int(eff_row.completed or 0)
 
     # --- KPI: Totals for current and previous periods ---
     total_revenue = sum(revenue_data) if revenue_data else 0
@@ -210,12 +205,15 @@ def index():
     prev_profit = float(prev_total_revenue) - prev_total_purchases
     profit_margin = round((profit / float(total_revenue)) * 100, 1) if total_revenue else 0.0
 
+    # Count only sale rows (amount_sold > 0) so payment-only collections don't dilute AOV
     total_payments = db.session.query(func.count(Payment.id)).filter(
-        Payment.payment_date >= range_start
+        Payment.payment_date >= range_start,
+        Payment.amount_sold > 0,
     ).scalar() or 0
     prev_total_payments = db.session.query(func.count(Payment.id)).filter(
         Payment.payment_date >= prev_range_start,
         Payment.payment_date < range_start,
+        Payment.amount_sold > 0,
     ).scalar() or 0
 
     avg_order_value = round(total_revenue / total_payments, 2) if total_payments else 0
@@ -223,8 +221,6 @@ def index():
 
     active_customers = Customer.query.filter(Customer.status == "active").count()
 
-    total_stops = sum(efficiency_total) if efficiency_total else 0
-    completed_stops = sum(efficiency_completed) if efficiency_completed else 0
     completion_rate = round(completed_stops / total_stops * 100) if total_stops else 0
 
     # Matches the balances page policy: count any non-deleted customer with balance > 0.
@@ -234,7 +230,7 @@ def index():
     ).filter(Customer.status != "deleted", Customer.balance > 0).one()
     total_outstanding = float(total_outstanding)
 
-    # --- Top stores by revenue ---
+    # --- Top stores by revenue (sales rows only so avg_payment is true avg sale) ---
     top_stores_rows = (
         db.session.query(
             Customer.id,
@@ -245,7 +241,7 @@ def index():
             func.avg(Payment.amount_sold).label("avg_payment"),
         )
         .join(Payment, Payment.customer_id == Customer.id)
-        .filter(Payment.payment_date >= range_start)
+        .filter(Payment.payment_date >= range_start, Payment.amount_sold > 0)
         .group_by(Customer.id, Customer.name, Customer.city)
         .order_by(func.sum(Payment.amount_sold).desc())
         .limit(10)
@@ -287,8 +283,8 @@ def index():
     from app.helpers import get_needs_attention
     attention_list = get_needs_attention(limit=10)
 
-    # --- Best collection days (day of week averages) ---
-    # Use extract('dow') for Postgres (0=Sun), strftime for SQLite
+    # --- Best sales days (day of week averages, sales rows only) ---
+    # Use extract('isodow') for Postgres (1=Mon..7=Sun)
     try:
         dow_rows = (
             db.session.query(
@@ -296,7 +292,7 @@ def index():
                 func.avg(Payment.amount_sold).label("avg_amount"),
                 func.count(Payment.id).label("count"),
             )
-            .filter(Payment.payment_date >= range_start)
+            .filter(Payment.payment_date >= range_start, Payment.amount_sold > 0)
             .group_by("dow")
             .order_by("dow")
             .all()
@@ -322,7 +318,7 @@ def index():
     def pct_change(current, previous):
         if not previous:
             return None
-        return round((current - previous) / previous * 100)
+        return round((current - previous) / abs(previous) * 100)
 
     # --- Auto-derived insights for the top strip ---
     insights = []

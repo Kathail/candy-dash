@@ -1,6 +1,7 @@
 """Route blueprint – daily route execution, completion tracking, receipts."""
 
 import io
+import json
 import zipfile
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -16,7 +17,10 @@ from sqlalchemy.orm import joinedload
 
 from app import db
 from app.models import Customer, Invoice, RouteStop, Payment, ActivityLog, VALID_PAYMENT_TYPES
-from app.helpers import generate_receipt_pdf, generate_receipt_number, audit, staff_required
+from app.helpers import (
+    generate_receipt_pdf, generate_receipt_number, audit, staff_required,
+    local_today, local_day_bounds,
+)
 from app.recompute import recompute_customer
 import logging
 
@@ -27,14 +31,15 @@ bp = Blueprint("route", __name__, url_prefix="/route")
 @login_required
 def index():
     """Show today's route (or a specific date) ordered by city then sequence."""
+    today = local_today()
     date_param = request.args.get("date", "")
     if date_param:
         try:
             route_date = date.fromisoformat(date_param)
         except ValueError:
-            route_date = date.today()
+            route_date = today
     else:
-        route_date = date.today()
+        route_date = today
 
     stops = (
         RouteStop.query
@@ -56,9 +61,8 @@ def index():
             Customer.balance > 0,
         ).scalar() or Decimal("0")
 
-    # Today's collections so far
-    day_start = datetime(route_date.year, route_date.month, route_date.day, tzinfo=timezone.utc)
-    day_end = datetime(route_date.year, route_date.month, route_date.day, 23, 59, 59, 999999, tzinfo=timezone.utc)
+    # Today's collections so far (local TZ_DISPLAY day converted to UTC)
+    day_start, day_end = local_day_bounds(route_date)
     collected_today = db.session.query(
         func.coalesce(func.sum(Payment.amount), Decimal("0"))
     ).filter(
@@ -115,7 +119,7 @@ def index():
 
     prev_date = route_date - timedelta(days=1)
     next_date = route_date + timedelta(days=1)
-    is_today = route_date == date.today()
+    is_today = route_date == today
 
     return render_template(
         "route.html",
@@ -143,10 +147,16 @@ def complete_stop(id):
     """Mark a route stop as completed. Optionally record a payment."""
     stop = RouteStop.query.get_or_404(id)
     route_date = stop.route_date  # Save before any potential rollback
-    stop.completed = True
-    stop.completed_at = datetime.now(timezone.utc)
 
-    # Check for inline payment
+    def _invalid(msg):
+        if request.headers.get("HX-Request"):
+            resp = make_response(render_template("partials/stop_card.html", stop=stop))
+            resp.headers["HX-Trigger"] = json.dumps({"show-toast": {"message": msg, "category": "error"}})
+            return resp, 400
+        flash(msg, "error")
+        return redirect(url_for("route.index", date=route_date.isoformat()))
+
+    # Validate inline payment inputs BEFORE mutating stop state
     amount_str = request.form.get("amount", "").strip()
     amount_sold_str = request.form.get("amount_sold", "").strip()
     payment_type = request.form.get("payment_type", "cash").strip() or "cash"
@@ -157,67 +167,92 @@ def complete_stop(id):
     try:
         amount_paid = Decimal(amount_str) if amount_str else Decimal("0")
     except (InvalidOperation, ValueError):
-        amount_paid = Decimal("0")
+        return _invalid("Invalid paid amount.")
 
     try:
         amount_sold = Decimal(amount_sold_str) if amount_sold_str else Decimal("0")
     except (InvalidOperation, ValueError):
-        amount_sold = Decimal("0")
+        return _invalid("Invalid sold amount.")
+
+    if amount_paid < 0 or amount_sold < 0:
+        return _invalid("Amounts cannot be negative.")
+
+    stop.completed = True
+    stop.completed_at = datetime.now(timezone.utc)
 
     if amount_paid > 0 or amount_sold > 0:
         try:
-            # Lock the customer row for safe balance update
+            # Lock the customer row for safe balance update and duplicate serialization
             customer = db.session.query(Customer).filter_by(id=stop.customer_id).with_for_update().one()
-            previous_balance = customer.balance
-            receipt_number = generate_receipt_number()
 
-            projected_balance = previous_balance + amount_sold - amount_paid
-            if projected_balance < 0:
-                flash(f"Note: overpayment of ${-projected_balance:,.2f} — balance was already zero.", "warning")
-
-            payment = Payment(
-                customer_id=customer.id,
-                amount=amount_paid,
-                amount_sold=amount_sold,
-                payment_type=payment_type,
-                payment_date=datetime.now(timezone.utc),
-                receipt_number=receipt_number,
-                previous_balance=previous_balance,
-                notes=request.form.get("payment_notes", "").strip() or None,
-                recorded_by=current_user.id,
-            )
-            db.session.add(payment)
-
-            if amount_sold > 0:
-                db.session.add(Invoice(
+            # Idempotency guard (matches customers.record_payment): ignore duplicate
+            # identical submissions within 10s (flaky mobile retries / double-taps).
+            dup = (
+                Payment.query
+                .filter_by(
                     customer_id=customer.id,
-                    invoice_number=receipt_number,
-                    amount=amount_sold,
-                    invoice_date=date.today(),
-                    description=request.form.get("payment_notes", "").strip() or None,
+                    recorded_by=current_user.id,
+                    amount=amount_paid,
+                    amount_sold=amount_sold,
                     payment_type=payment_type,
-                    status="unpaid",
-                    created_by=current_user.id,
+                )
+                .filter(Payment.created_at >= datetime.now(timezone.utc) - timedelta(seconds=10))
+                .order_by(Payment.created_at.desc())
+                .first()
+            )
+            if dup is not None:
+                receipt_number = dup.receipt_number
+            else:
+                previous_balance = customer.balance
+                receipt_number = generate_receipt_number()
+
+                projected_balance = previous_balance + amount_sold - amount_paid
+                if projected_balance < 0:
+                    flash(f"Note: overpayment of ${-projected_balance:,.2f} — balance was already zero.", "warning")
+
+                payment = Payment(
+                    customer_id=customer.id,
+                    amount=amount_paid,
+                    amount_sold=amount_sold,
+                    payment_type=payment_type,
+                    payment_date=datetime.now(timezone.utc),
+                    receipt_number=receipt_number,
+                    previous_balance=previous_balance,
+                    notes=request.form.get("payment_notes", "").strip() or None,
+                    recorded_by=current_user.id,
+                )
+                db.session.add(payment)
+
+                if amount_sold > 0:
+                    db.session.add(Invoice(
+                        customer_id=customer.id,
+                        invoice_number=receipt_number,
+                        amount=amount_sold,
+                        invoice_date=local_today(),
+                        description=request.form.get("payment_notes", "").strip() or None,
+                        payment_type=payment_type,
+                        status="unpaid",
+                        created_by=current_user.id,
+                    ))
+
+                db.session.flush()
+                assert payment.id is not None, "Payment flush failed to generate ID"
+                recompute_customer(customer.id)
+
+                parts = []
+                if amount_sold > 0:
+                    parts.append(f"Sold ${amount_sold:,.2f}")
+                if amount_paid > 0:
+                    parts.append(f"Paid ${amount_paid:,.2f}")
+                desc = ". ".join(parts) + f". Receipt: {receipt_number}"
+
+                db.session.add(ActivityLog(
+                    customer_id=customer.id,
+                    user_id=current_user.id,
+                    action="payment_recorded",
+                    description=desc,
                 ))
-
-            db.session.flush()
-            assert payment.id is not None, "Payment flush failed to generate ID"
-            recompute_customer(customer.id)
-
-            parts = []
-            if amount_sold > 0:
-                parts.append(f"Sold ${amount_sold:,.2f}")
-            if amount_paid > 0:
-                parts.append(f"Paid ${amount_paid:,.2f}")
-            desc = ". ".join(parts) + f". Receipt: {receipt_number}"
-
-            db.session.add(ActivityLog(
-                customer_id=customer.id,
-                user_id=current_user.id,
-                action="payment_recorded",
-                description=desc,
-            ))
-            audit("payment_recorded", f"Route payment: {desc} for '{customer.name}'")
+                audit("payment_recorded", f"Route payment: {desc} for '{customer.name}'")
         except Exception:
             logging.exception("Inline payment failed for stop #%s", id)
             db.session.rollback()
@@ -289,14 +324,15 @@ def update_stop_notes(id):
 @login_required
 def summary():
     """Summary stats for today's (or requested date's) route."""
+    today = local_today()
     date_param = request.args.get("date", "")
     if date_param:
         try:
             route_date = date.fromisoformat(date_param)
         except ValueError:
-            route_date = date.today()
+            route_date = today
     else:
-        route_date = date.today()
+        route_date = today
 
     total_stops = RouteStop.query.filter(RouteStop.route_date == route_date).count()
     completed_stops = RouteStop.query.filter(
@@ -304,8 +340,7 @@ def summary():
         RouteStop.completed.is_(True),
     ).count()
 
-    day_start = datetime(route_date.year, route_date.month, route_date.day, tzinfo=timezone.utc)
-    day_end = datetime(route_date.year, route_date.month, route_date.day, 23, 59, 59, 999999, tzinfo=timezone.utc)
+    day_start, day_end = local_day_bounds(route_date)
 
     payment_stats = db.session.query(
         func.count(Payment.id),
@@ -365,8 +400,7 @@ def receipts_zip(date_str):
         flash("Invalid date format.", "error")
         return redirect(url_for("route.index"))
 
-    day_start = datetime(target_date.year, target_date.month, target_date.day, tzinfo=timezone.utc)
-    day_end = datetime(target_date.year, target_date.month, target_date.day, 23, 59, 59, 999999, tzinfo=timezone.utc)
+    day_start, day_end = local_day_bounds(target_date)
 
     payments = (
         Payment.query

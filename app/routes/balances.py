@@ -9,6 +9,7 @@ from sqlalchemy import case, func
 
 from app import db
 from app.models import Customer, Invoice, Payment, VALID_PAYMENT_TYPES
+from app.recompute import PRE_SYSTEM_DATE
 
 bp = Blueprint("balances", __name__, url_prefix="/balances")
 
@@ -31,13 +32,15 @@ def index():
     if payment_type_filter and payment_type_filter not in VALID_PAYMENT_TYPES:
         payment_type_filter = ""
 
-    # Subquery: oldest unpaid invoice date per customer (standard aging basis)
+    # Subquery: oldest unpaid operational invoice date per customer (standard aging basis).
+    # Exclude PRE_SYSTEM_DATE (2000-01-01) opening/adjustment rows so they don't
+    # permanently force customers into the 90+ bucket.
     oldest_unpaid = (
         db.session.query(
             Invoice.customer_id,
             func.min(Invoice.invoice_date).label("oldest_date"),
         )
-        .filter(Invoice.status == "unpaid")
+        .filter(Invoice.status == "unpaid", Invoice.invoice_date > PRE_SYSTEM_DATE)
         .group_by(Invoice.customer_id)
         .subquery()
     )
@@ -137,7 +140,12 @@ def index():
     # Available cities for the filter dropdown
     cities = (
         db.session.query(Customer.city)
-        .filter(Customer.balance > 0, Customer.city.isnot(None), Customer.city != "")
+        .filter(
+            Customer.balance > 0,
+            Customer.status != "deleted",
+            Customer.city.isnot(None),
+            Customer.city != "",
+        )
         .distinct()
         .order_by(Customer.city)
         .all()

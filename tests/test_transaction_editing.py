@@ -34,7 +34,7 @@ def test_void_invoice_removes_from_balance(app, db, env):
     inv = Invoice.query.filter_by(customer_id=cid).first()
     client.post(f"/customers/{cid}/invoices/{inv.id}/void")
     assert _bal(db, cid) == Decimal("0.00")
-    assert Invoice.query.get(inv.id).status == "void"
+    assert db.session.get(Invoice, inv.id).status == "void"
 
 
 def test_mark_invoice_paid_reduces_balance(app, db, env):
@@ -108,7 +108,7 @@ def test_edit_invoice_amount_recomputes(app, db, env):
     client.post(f"/customers/{cid}/invoices/{inv.id}/edit",
                 data={"amount": "175", "invoice_date": "2026-02-01"})
     assert _bal(db, cid) == Decimal("175.00")
-    assert Invoice.query.get(inv.id).amount == Decimal("175.00")
+    assert db.session.get(Invoice, inv.id).amount == Decimal("175.00")
 
 
 def test_adjust_balance_increase_creates_invoice(app, db, env):

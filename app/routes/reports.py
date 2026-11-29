@@ -9,7 +9,7 @@ from sqlalchemy import func
 
 from app import db
 from app.helpers import (staff_required, export_response, parse_date_range,
-                         generate_hst_report_pdf, generate_report_pdf, pdf_money)
+                         generate_hst_report_pdf, generate_report_pdf, pdf_money, local_today)
 from app.models import Customer, Invoice
 
 bp = Blueprint("reports", __name__, url_prefix="/reports")
@@ -55,7 +55,7 @@ def _pdf_labels(start, end):
     """(period_label, generated_label) for branded report PDFs."""
     return (
         f"{start.strftime('%B %d, %Y')} – {end.strftime('%B %d, %Y')}",
-        date.today().strftime("%B %d, %Y"),
+        local_today().strftime("%B %d, %Y"),
     )
 
 
@@ -229,7 +229,7 @@ def financial():
     filename = f"sales_report_{start.strftime('%Y%m%d')}_{end.strftime('%Y%m%d')}"
 
     if fmt == "pdf":
-        by_customer_all = by_customer_query.limit(500).all()
+        by_customer_all = by_customer_query.all()
         period_label, generated_label = _pdf_labels(start, end)
         return generate_report_pdf(
             title="Sales Report", period_label=period_label, generated_label=generated_label,
@@ -260,7 +260,7 @@ def financial():
         )
 
     if fmt in ("csv", "xlsx"):
-        by_customer = by_customer_query.limit(500).all()
+        by_customer = by_customer_query.all()
         headers = ["Customer", "City", "Sales Count", "Total"]
         rows = [
             (row.name, row.city or "", row.count, f"{row.total:.2f}")
@@ -323,7 +323,7 @@ def tax():
     tax_gross = tax_net = tax_hst = Decimal("0.00")
     ex_gross = Decimal("0.00")
 
-    for r in base_query.limit(500).all():
+    for r in base_query.all():
         net, hst = split_hst(r.total, r.tax_exempt)
         row = {
             "name": r.name,
@@ -351,9 +351,10 @@ def tax():
             "total_net": tax_net + ex_gross, "total_hst": tax_hst,
             "total_gross": tax_gross + ex_gross,
         }
+        period_label, generated_label = _pdf_labels(start, end)
         return generate_hst_report_pdf(
-            period_label=f"{start.strftime('%B %d, %Y')} – {end.strftime('%B %d, %Y')}",
-            generated_label=date.today().strftime("%B %d, %Y"),
+            period_label=period_label,
+            generated_label=generated_label,
             taxable_rows=taxable_rows, exempt_rows=exempt_rows,
             totals=totals, hst_rate=HST_RATE,
             filename=f"{filename_base}.pdf",
@@ -419,7 +420,7 @@ def tax_exempt():
     filename = f"tax_exempt_sales_{start.strftime('%Y%m%d')}_{end.strftime('%Y%m%d')}"
 
     if fmt == "pdf":
-        rows = base_query.limit(500).all()
+        rows = base_query.all()
         agg = (
             db.session.query(
                 func.count(Invoice.id),
@@ -457,7 +458,7 @@ def tax_exempt():
         )
 
     if fmt in ("csv", "xlsx"):
-        rows = base_query.limit(500).all()
+        rows = base_query.all()
         headers = ["Date", "Invoice #", "Customer", "City", "Amount"]
         export_rows = [
             (

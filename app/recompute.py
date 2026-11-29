@@ -52,16 +52,15 @@ def _sort_key(event):
     return (dt, kind, id_)
 
 
-def recompute_customer(customer_id):
-    """Recompute balance + invoice statuses from history. Returns Decimal balance.
+def _replay(customer_id, mutate=False):
+    """Replay a customer's invoices and payments chronologically.
 
-    Does not commit. Caller must hold the customer row lock and have flushed
-    any newly-added rows.
+    Tracks remaining unpaid amounts per invoice so cumulative partial payments
+    mark an invoice paid once fully covered, while excess overpayment above all
+    open invoices is forgiven (not carried forward to future invoices).
+
+    Returns (running_balance, unpaid_remaining_by_inv_id, balance_after_payment_id).
     """
-    customer = db.session.get(Customer, customer_id)
-    if customer is None:
-        return Decimal("0")
-
     invoices = Invoice.query.filter_by(customer_id=customer_id).all()
     payments = Payment.query.filter_by(customer_id=customer_id).all()
 
@@ -72,26 +71,62 @@ def recompute_customer(customer_id):
     events.sort(key=_sort_key)
 
     running = Decimal("0")
-    unpaid_queue = []  # FIFO of unpaid, non-void invoices
+    unpaid_queue = []  # FIFO of [invoice, remaining_amount]
+    balance_after_payment = {}
 
     for _dt, kind, _id, obj in events:
         if kind == 0:  # invoice
             if obj.status == "void":
                 continue
             running += obj.amount
-            obj.status = "unpaid"
-            obj.payment_type = None
-            obj.paid_by_payment_id = None
-            unpaid_queue.append(obj)
+            if mutate:
+                obj.status = "unpaid"
+                obj.payment_type = None
+                obj.paid_by_payment_id = None
+            unpaid_queue.append([obj, obj.amount])
         else:  # payment
             credit = obj.amount or Decimal("0")
             running = max(running - credit, Decimal("0"))
-            while unpaid_queue and credit >= unpaid_queue[0].amount:
-                inv = unpaid_queue.pop(0)
-                inv.status = "paid"
-                inv.payment_type = obj.payment_type
-                inv.paid_by_payment_id = obj.id
-                credit -= inv.amount
+            while unpaid_queue and credit > Decimal("0"):
+                inv, remaining = unpaid_queue[0]
+                if credit >= remaining:
+                    unpaid_queue.pop(0)
+                    if mutate:
+                        inv.status = "paid"
+                        inv.payment_type = obj.payment_type
+                        inv.paid_by_payment_id = obj.id
+                    credit -= remaining
+                else:
+                    unpaid_queue[0][1] = remaining - credit
+                    credit = Decimal("0")
+            balance_after_payment[obj.id] = running
 
+    remaining_by_inv = {inv.id: rem for inv, rem in unpaid_queue}
+    return running, remaining_by_inv, balance_after_payment
+
+
+def recompute_customer(customer_id):
+    """Recompute balance + invoice statuses from history. Returns Decimal balance.
+
+    Does not commit. Caller must hold the customer row lock and have flushed
+    any newly-added rows.
+    """
+    customer = db.session.get(Customer, customer_id)
+    if customer is None:
+        return Decimal("0")
+
+    running, _remaining_by_inv, _balance_after = _replay(customer_id, mutate=True)
     customer.balance = running
     return running
+
+
+def invoice_remaining_amount(customer_id, invoice_id):
+    """Return the exact unpaid Decimal remaining on `invoice_id` without mutating DB state."""
+    _running, remaining_by_inv, _balance_after = _replay(customer_id, mutate=False)
+    return remaining_by_inv.get(invoice_id, Decimal("0"))
+
+
+def payment_running_balances(customer_id):
+    """Return {payment_id: balance_after} from a read-only chronological replay."""
+    _running, _remaining_by_inv, balance_after = _replay(customer_id, mutate=False)
+    return balance_after

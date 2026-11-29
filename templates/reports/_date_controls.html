@@ -4,9 +4,11 @@
 <div x-data="{
   startDate: '{{ start.strftime('%Y-%m-%d') }}',
   endDate: '{{ end.strftime('%Y-%m-%d') }}',
-  todayStr: new Date().toISOString().split('T')[0],
+  fmt(d) {
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  },
+  get todayStr() { return this.fmt(new Date()); },
   activePreset: '',
-  fmt(d) { return d.toISOString().split('T')[0]; },
   presetRange(name) {
     const t = new Date();
     let s = this.fmt(t), e = this.fmt(t);

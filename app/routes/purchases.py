@@ -10,7 +10,7 @@ from sqlalchemy import func
 
 from app import db
 from app.models import Purchase, VALID_PAYMENT_TYPES
-from app.helpers import audit, staff_required, admin_required, export_response
+from app.helpers import audit, staff_required, admin_required, export_response, local_today
 
 bp = Blueprint("purchases", __name__, url_prefix="/purchases")
 
@@ -154,9 +154,9 @@ def add():
 
         purchase_date_str = request.form.get("purchase_date", "")
         try:
-            purchase_date = date.fromisoformat(purchase_date_str) if purchase_date_str else date.today()
+            purchase_date = date.fromisoformat(purchase_date_str) if purchase_date_str else local_today()
         except ValueError:
-            purchase_date = date.today()
+            purchase_date = local_today()
 
         payment_type = request.form.get("payment_type", "cash").strip() or "cash"
         if payment_type not in VALID_PAYMENT_TYPES:
@@ -195,29 +195,34 @@ def add():
 @staff_required
 def edit(id):
     """Edit a purchase."""
+    from app.routes.catalog import CATALOG
     purchase = Purchase.query.get_or_404(id)
+    suppliers = [
+        s[0]
+        for s in db.session.query(Purchase.supplier).distinct().order_by(Purchase.supplier).all()
+    ]
 
     if request.method == "POST":
         supplier = request.form.get("supplier", "").strip()
         if not supplier:
             flash("Supplier name is required.", "error")
-            return render_template("purchase_form.html", purchase=purchase, suppliers=[])
+            return render_template("purchase_form.html", purchase=purchase, suppliers=suppliers, catalog=CATALOG), 400
 
         try:
             amount = Decimal(request.form.get("amount", "0") or "0")
         except (InvalidOperation, ValueError):
             flash("Invalid amount.", "error")
-            return render_template("purchase_form.html", purchase=purchase, suppliers=[])
+            return render_template("purchase_form.html", purchase=purchase, suppliers=suppliers, catalog=CATALOG), 400
 
         if amount <= 0:
             flash("Amount must be greater than zero.", "error")
-            return render_template("purchase_form.html", purchase=purchase, suppliers=[])
+            return render_template("purchase_form.html", purchase=purchase, suppliers=suppliers, catalog=CATALOG), 400
 
         purchase_date_str = request.form.get("purchase_date", "")
         try:
-            purchase.purchase_date = date.fromisoformat(purchase_date_str) if purchase_date_str else date.today()
+            purchase.purchase_date = date.fromisoformat(purchase_date_str) if purchase_date_str else local_today()
         except ValueError:
-            purchase.purchase_date = date.today()
+            purchase.purchase_date = local_today()
 
         purchase.supplier = supplier
         purchase.amount = amount
@@ -232,14 +237,6 @@ def edit(id):
         flash("Purchase updated.", "success")
         return redirect(url_for("purchases.index"))
 
-    suppliers = (
-        db.session.query(Purchase.supplier)
-        .distinct()
-        .order_by(Purchase.supplier)
-        .all()
-    )
-    suppliers = [s[0] for s in suppliers]
-    from app.routes.catalog import CATALOG
     return render_template("purchase_form.html", purchase=purchase, suppliers=suppliers, catalog=CATALOG)
 
 
